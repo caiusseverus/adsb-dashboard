@@ -19,10 +19,10 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import combinations
 
 import numpy as np
-from scipy.optimize import least_squares
 
 from .aircraft_ranging import MAX_RANGE_KM, Path, azimuth, ecef, hearing_km, wrap
 
@@ -66,6 +66,9 @@ ROBUST = 1.5              # a miss this many times the usual one counts less, an
 DOUBT = 2.0               # how much more to doubt an earlier place (variance): a radar's errors last, so it shares some
 AGREE_SQ = 9.0            # two places agree within three of their joint spreads
 _STEP = np.array([1e-3, 1e-3, 1e-5, 1e-5, 1e-3])
+_TRIES = np.hstack([np.zeros((5, 1)), np.diag(_STEP)])[..., None]  # the place itself, and a step along each unknown
+LOOKS = 30                # at most, at the misses, per fit; seven do mostly
+DONE_KM = 0.002           # a step this short that gains next to nothing is the last
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,6 +437,52 @@ def _proposals(bearings, paths, hints, radars, receiver):
     return out
 
 
+@dataclass(slots=True)
+class _Fitted:
+    x: np.ndarray
+    cost: float
+    miss: np.ndarray          # each measurement's, scaled by its usual miss
+    slope: np.ndarray         # of the misses, a column per unknown
+
+    def curvature(self):
+        """What the measurements say about x, those that disagree counting for less."""
+        off = (self.miss / ROBUST) ** 2
+        slope = self.slope * np.sqrt(np.maximum((1 - off) / (1 + off) ** 2, np.finfo(float).eps))[:, None]
+        return slope.T @ slope
+
+
+def _fit(residuals) -> _Fitted:
+    """The x near 0 with the least misses, large ones counting ever less (Cauchy). residuals takes columns of tries.
+
+    scipy's least_squares gives the same places, but for five unknowns and a few dozen measurements nearly all its
+    time went into its own upkeep: this takes a quarter of it."""
+    def look(x):
+        rows = residuals(x[:, None, None] + _TRIES)
+        off = (rows[0] / ROBUST) ** 2
+        return (_Fitted(x, 0.5 * ROBUST ** 2 * float(np.log1p(off).sum()), rows[0], ((rows[1:] - rows[0]) / _STEP[:, None]).T),
+                1 / (1 + off))
+
+    (now, weight), damp, looks = look(np.zeros(5)), 1e-3, 1
+    while looks < LOOKS:
+        each = now.slope * weight[:, None]
+        pull, held = each.T @ now.miss, each.T @ now.slope
+        while looks < LOOKS:
+            step = -np.linalg.solve(held + damp * np.diag(held.diagonal()), pull)
+            tried, its_weight = look(now.x + step)
+            looks += 1
+            if tried.cost < now.cost:
+                break
+            if np.abs(step[:2]).max() < DONE_KM / 20:
+                return now
+            damp = max(damp * 8, 1e-3)
+        else:
+            return now
+        gain, now, weight, damp = now.cost - tried.cost, tried, its_weight, damp * 0.2
+        if gain < 1e-5 * now.cost + 1e-9 and np.abs(step[:2]).max() < DONE_KM:
+            break
+    return now
+
+
 def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Earlier | None = None) -> Fix:
     """start: the place to refine, instead of looking for one. earlier: a place from before all of these."""
     bearings = [b for b in bearings if b.radar_id in radars]
@@ -512,10 +561,6 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
         return np.concatenate([b / usual_b, p / usual_p if paths else p,
                                known_before.reshape(*b.shape[:-1], known_before.shape[-1])], -1)
 
-    def slopes(x, at):
-        tries = (x[:, None] + np.diag(_STEP))[..., None]
-        return ((residuals(tries, at) - residuals(x, at)) / _STEP[:, None]).T
-
     def support(at):
         b, p = misses(np.zeros(5), at)
         score = np.maximum(0, 1 - (b / 6) ** 2).sum()
@@ -531,8 +576,8 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
             break
     fits = []
     for at in starts:
-        fit = least_squares(residuals, np.zeros(5), slopes, args=(at,), loss="cauchy", f_scale=ROBUST, max_nfev=30)
-        if np.isfinite(fit.x).all():
+        fit = _fit(partial(residuals, at=at))
+        if math.isfinite(fit.cost):
             fits.append((fit.cost, at, fit))
     if not fits:
         return Fix("none", "no_convergence", us=newest)
@@ -570,12 +615,12 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
         return refuse("too_fast")
     if any(c - cost < RIVAL_COST and _apart(_place(a, f.x), (lat, lon)) > RIVAL_KM for c, a, f in fits[1:]):
         return refuse("two_places_fit")
-    turn = np.full(len(fit.fun), -1)
+    turn = np.full(len(fit.miss), -1)
     turn[:len(bearings) + len(paths)] = _turn_numbers([*bearings, *paths], radars)
     try:
-        result.spread = np.linalg.inv(fit.jac.T @ fit.jac)[:4, :4]
+        result.spread = np.linalg.inv(fit.curvature())[:4, :4]
         close = ranging >= 2 and _ellipse(result.spread)[1] <= GOOD_KM
-        result.spread = _widened(result.spread, _swayed(slopes(fit.x, at), residuals(fit.x, at), turn)[:, :4])
+        result.spread = _widened(result.spread, _swayed(fit.slope, fit.miss, turn)[:, :4])
         result.minor_km, result.error_km, result.major_deg = _ellipse(result.spread)
     except np.linalg.LinAlgError:
         return refuse("unbounded")

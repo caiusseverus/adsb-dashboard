@@ -332,7 +332,7 @@ HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
 HOLD_LONGEST_S = 1560     # above what five taken at once come to: 780 s and four times 180
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
-PAIRS_S = 0.05            # of it, for placing radars by shared pulses: the last of the cycle
+PAIRS_S = 0.05            # on top of the next, for placing radars by shared pulses, while there is any to do
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
 CHECK_S = 0.1             # of it for checks, before all else: left to the end, a busy sky would leave them out
 COMBINE_S = 0.7           # after this only the usual fit is made, so that the time left does for more aircraft
@@ -484,8 +484,7 @@ class AircraftLocator:
                 pass                      # its answers would be about the time before
             if time.perf_counter() - began < BUDGET_S:
                 self.core.place_a_radar()
-            if time.perf_counter() - began < BUDGET_S:
-                self.core.place_by_pairs(PAIRS_S)
+            self.core.place_by_pairs(PAIRS_S)  # even with no time left: by day a slow machine has none in any cycle
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
                 self._sequences = self.core.pulses.records(), self.core.pulses.without()

@@ -188,7 +188,7 @@ def mistimed(km, k=2):
 
 
 def test_an_impossible_speed_is_no_place():
-    fix = mistimed(10)      # agreed with every measurement, 11 km off at 2,500 m/s
+    fix = mistimed(2, k=0)  # agrees best at far over any airliner's speed
     assert (fix.grade, fix.reason, fix.lat, fix.east_m_s) == ("direction", "too_fast", None, None)
 
 
@@ -545,3 +545,36 @@ def test_guesses_never_touch_a_good_place():
     fix = solve(b, p, RADARS, RX, HEIGHT)
     assert fix.grade == "good"
     assert solve_with(guessed(p), fix, b, p, RADARS, RX, HEIGHT) is fix
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_fit_ends_where_scipy_finds_nothing_better(seed):
+    """Distances from places round a moving aircraft, a tenth of them far off."""
+    from scipy.optimize import least_squares
+    from radar.aircraft_solver import ROBUST, _fit
+    chance = np.random.default_rng(seed)
+    n = 30
+    sites, t = chance.uniform(-150, 150, (n, 2)), chance.uniform(-30, 0, n)
+    true = np.array([*chance.uniform(-4, 4, 2), *chance.uniform(-0.2, 0.2, 2)])
+
+    def km(x):
+        return np.hypot(x[0] + x[2] * t - sites[:, 0], x[1] + x[3] * t - sites[:, 1])
+    true_x = np.append(true, 0.0)
+    measured = km(true) + chance.normal(0, 0.1, n) + np.where(np.arange(n) % 10 == 0, 8.0, 0.0)
+
+    def misses(x):
+        """Columns of tries, as _solve gives them."""
+        known = np.stack([x[2] / 0.3, x[3] / 0.3, x[4]], -1).reshape(*x.shape[1:-1], 3)
+        return np.concatenate([(km(x) - measured) / 0.1, known], -1)
+    ours = _fit(misses)
+    on, anew = (least_squares(lambda x: misses(x[:, None]), start, loss="cauchy", f_scale=ROBUST, xtol=1e-12, ftol=1e-12,
+                              max_nfev=500) for start in (ours.x, np.zeros(5)))
+    assert ours.cost <= min(on.cost, anew.cost) + 1e-3   # from the same start scipy ends worse on two of these
+    assert np.hypot(*(ours.x - on.x)[:2]) < 0.005 and np.hypot(*(ours.x - true_x)[:2]) < 0.3
+    spread, theirs = np.linalg.inv(ours.curvature()), np.linalg.inv(on.jac.T @ on.jac)
+    assert np.allclose(np.sqrt(np.diag(spread)), np.sqrt(np.diag(theirs)), rtol=0.05)
+
+
+def test_a_fit_of_nonsense_is_no_place():
+    from radar.aircraft_solver import _fit
+    assert not math.isfinite(_fit(lambda x: np.full((6, 8), np.nan)).cost)

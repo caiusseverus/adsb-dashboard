@@ -390,6 +390,15 @@ def test_too_many_take_turns_and_are_counted(locator, monkeypatch):
     assert locator.status()["cycle"]["skipped"] == 1
 
 
+def test_shared_pulses_get_their_time_in_a_full_cycle(locator, monkeypatch):
+    done = []
+    monkeypatch.setattr("radar.aircraft_locator.BUDGET_S", 0)
+    monkeypatch.setattr(locator.core, "place_a_radar", lambda: done.append("sequence"))
+    monkeypatch.setattr(locator.core, "place_by_pairs", done.append)
+    locator.cycle()
+    assert done == [aircraft_locator.PAIRS_S]
+
+
 def test_an_aircraft_with_adsb_stays_out_when_mlat_takes_over(locator, monkeypatch):
     live = locator._aircraft.get_aircraft_live
     say = {}
