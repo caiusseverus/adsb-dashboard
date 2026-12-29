@@ -45,6 +45,15 @@ def ecef(lat, lon, height_km):
                      (n * (1 - _E2) + height_km) * np.sin(la)], -1)
 
 
+def ecef_point(lat: float, lon: float, height_km: float) -> tuple[float, float, float]:
+    """The same for one place, many times faster."""
+    la, lo = math.radians(lat), math.radians(lon)
+    sin = math.sin(la)
+    n = _A / math.sqrt(1 - _E2 * sin * sin)
+    out = (n + height_km) * math.cos(la)
+    return out * math.cos(lo), out * math.sin(lo), (n * (1 - _E2) + height_km) * sin
+
+
 def slowed(height_km):
     """How much longer than in a vacuum a signal takes between the ground and this height, as a factor: the same for
     radar to aircraft as for aircraft to receiver. Takes a number or an array."""
@@ -56,6 +65,13 @@ def azimuth(lat, lon, to_lat, to_lon):
     """Initial great-circle bearing in degrees, -180 to 180. Takes numbers or arrays."""
     a, b, d = np.radians(lat), np.radians(to_lat), np.radians(np.subtract(to_lon, lon))
     return np.degrees(np.arctan2(np.sin(d) * np.cos(b), np.cos(a) * np.sin(b) - np.sin(a) * np.cos(b) * np.cos(d)))
+
+
+def azimuth_point(lat: float, lon: float, to_lat: float, to_lon: float) -> float:
+    """The same for one place."""
+    a, b, d = math.radians(lat), math.radians(to_lat), math.radians(to_lon - lon)
+    return math.degrees(math.atan2(math.sin(d) * math.cos(b),
+                                   math.cos(a) * math.sin(b) - math.sin(a) * math.cos(b) * math.cos(d)))
 
 
 def wrap(deg):
@@ -180,15 +196,15 @@ class Path:
 
 def _can_be(km: float, site, beam, us: float, receiver_xyz, farthest: float) -> bool:
     """Whether a path is that long to a place in the beam that both the radar and the receiver can hear."""
-    to_rx = receiver_xyz - site
-    base = float(np.linalg.norm(to_rx))
+    base = math.dist(receiver_xyz, site)
     if not base < km <= MAX_PATH_KM:
         return False
     la, lo, t = math.radians(beam.lat), math.radians(beam.lon), math.radians(beam.azimuth(us))
-    north = np.array([-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)])
-    east = np.array([-math.sin(lo), math.cos(lo), 0.0])
+    x, y, z = (r - s for r, s in zip(receiver_xyz, site))
+    north = -math.sin(la) * (x * math.cos(lo) + y * math.sin(lo)) + z * math.cos(la)
+    east = y * math.cos(lo) - x * math.sin(lo)
     # Near the line to the receiver a degree moves the place by many km, so all of the beam's width counts.
-    off = math.degrees(math.acos(max(-1.0, min(1.0, float(to_rx @ (north * math.cos(t) + east * math.sin(t))) / max(base, 1e-6)))))
+    off = math.degrees(math.acos(max(-1.0, min(1.0, (north * math.cos(t) + east * math.sin(t)) / max(base, 1e-6)))))
     far, near = ((km * km - base * base) / (2 * (km - base * math.cos(math.radians(deg))))
                  for deg in (max(0.0, off - BEAM_WIDEST_DEG), min(180.0, off + BEAM_WIDEST_DEG)))
     return max(near, km - farthest) <= min(far, farthest + RADAR_HIGHER_KM)
@@ -213,13 +229,13 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
             place = positions.at(icao, partner_us)
             if place is None:
                 continue
-            xyz = ecef(*place)
+            xyz = ecef_point(*place)
             for reports in radars:
                 beam = beam_at(reports, partner_us)
-                if beam is None or theirs not in (0, beam.radar_id) or abs(wrap(azimuth(beam.lat, beam.lon, place[0], place[1])
-                                            - beam.azimuth(partner_us))) > BEAM_DEG:
+                if beam is None or theirs not in (0, beam.radar_id) or abs(wrap(
+                        azimuth_point(beam.lat, beam.lon, place[0], place[1]) - beam.azimuth(partner_us))) > BEAM_DEG:
                     continue
-                site = ecef(beam.lat, beam.lon, 0.05)
+                site = ecef_point(beam.lat, beam.lon, 0.05)
                 km = ((math.dist(xyz, site) + math.dist(xyz, receiver_xyz)) * slowed(place[2])
                       + (us - partner_us) * C_KM_PER_US) / own
                 if _can_be(km, site, beam, partner_us, receiver_xyz, farthest):

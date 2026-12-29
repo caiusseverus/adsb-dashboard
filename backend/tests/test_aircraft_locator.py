@@ -408,22 +408,42 @@ def test_an_aircraft_no_radar_questions_is_listed_and_can_be_opened(locator, mon
     assert detail["evidence"] == [] and detail["radars"] == [] and detail["grade"] == "none"
 
 
-@pytest.mark.parametrize("sent, shown, reason, starts_s", [
-    (100, False, "adsb_lost", 200), (10, False, "adsb_unconfirmed", None), (100, True, None, None), (400, False, "not_answering", None)])
-def test_an_aircraft_that_had_adsb_lately_is_listed_with_the_time_left(locator, monkeypatch, sent, shown, reason, starts_s):
+@pytest.mark.parametrize("sent, shown, reason, chosen", [
+    (100, False, "adsb_lost", "not_answering"), (10, False, "adsb_unconfirmed", "adsb_unconfirmed"),
+    (100, True, None, "not_answering"), (4000, False, "adsb_lost", "not_answering")])
+def test_an_aircraft_that_sends_adsb_is_only_placed_when_chosen(locator, monkeypatch, sent, shown, reason, chosen):
     lost = 0x4CA123
     monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [f"{lost:06X}"])
     real = locator._aircraft.get_aircraft_live
     monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
-        **real(icao), "pos_confident": shown, "pos_source": "global_cpr", "last_pos_age": sent, "adsb_age_s": sent})
+        **real(icao), "pos_confident": shown, "pos_source": "mlat" if shown else "global_cpr",
+        "last_pos_age": 5 if shown else sent, "adsb_age_s": sent})
+    listed = lambda: next((r["reason"] for r in locator.aircraft() if r["icao"] == f"{lost:06X}"), None)
     locator.cycle()
-    row = next((r for r in locator.aircraft() if r["icao"] == f"{lost:06X}"), None)
-    if reason is None:
-        assert row is None
-        return
-    assert row["reason"] == reason and row["place"] is None
-    assert row["starts_s"] == (starts_s and pytest.approx(starts_s, abs=2))
-    assert locator.detail(lost)["reason"] == reason
+    assert listed() == reason                # one that MLAT shows is left to it
+    locator.watched = frozenset([lost])
+    locator.cycle()
+    assert listed() == chosen
+
+
+def test_one_out_of_range_is_placed_while_it_is_open(locator, monkeypatch):
+    monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [f"{HIDDEN:06X}"])
+    real = locator._aircraft.get_aircraft_live
+    say = {"adsb_age_s": 100.0}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**real(icao), **say})
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert (row["reason"], row["why"], row["place"]) == ("adsb_lost", "stale_adsb", None)
+    assert locator.status()["cycle"]["targets"] == 0
+    locator.detail(HIDDEN)                   # as the page does for the one selected
+    say.clear()                              # dropped from the dashboard and back, without the time it last sent one
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["place"]
+    locator._opened.clear()
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["reason"] == "adsb_lost" and row["place"] is None
 
 
 def order(locator, monkeypatch, about, budget=99, waiting=()):
@@ -529,7 +549,7 @@ def test_a_checked_aircraft_that_loses_adsb_is_in_one_list_only(locator, monkeyp
     locator._adsb.clear()
     locator._list_idle(time.monotonic())
     assert check["icao"] in {r["icao"] for r in locator.aircraft()} and locator.checks() == []
-    assert locator.detail(lost)["why"] == "adsb_lost" and locator.detail(lost)["evidence"] == []
+    assert locator.detail(lost)["why"] == "stale_adsb" and locator.detail(lost)["evidence"] == []
 
 
 def test_asking_for_one_that_is_not_listed_does_not_put_it_first(locator):
@@ -1128,7 +1148,10 @@ def test_adsb_sent_before_mlat_took_over_counts_even_if_never_seen_here(locator,
     assert locator.aircraft() == [] and locator.status()["cycle"]["targets"] == 0
     say.update(adsb_age_s=None)              # remembered from its own time, not from when it was looked at
     now = aircraft_locator.time.monotonic()
-    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: now + 280)
+    locator.watched = frozenset([HIDDEN])
+    locator.cycle()
+    assert locator.aircraft() == []
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: now + 40)
     locator.cycle()
     assert [r["why"] for r in locator.aircraft()] == ["mlat"]
 

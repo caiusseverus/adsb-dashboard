@@ -10,7 +10,7 @@ const REASONS = {
   unmatched: 'Replies heard, none usable yet',
   not_answering: 'Not answering any radar now',
   waiting_turn: 'Waiting for its turn',
-  adsb_lost: 'Stopped sending ADS-B positions',
+  adsb_lost: 'ADS-B position lost',
   adsb_unconfirmed: 'ADS-B position not confirmed yet',
   one_radar: 'Only one radar',
   no_crossing: 'Radar bearings do not cross',
@@ -28,11 +28,9 @@ const REASONS = {
 const WHY = {
   never_positioned: 'No position sent',
   incomplete_adsb: 'ADS-B heard, no complete position yet',
-  stale_adsb: 'No position for over 5 minutes',
+  stale_adsb: 'ADS-B position lost',
   mlat: 'No ADS-B position; MLAT available',
   intermittent_mlat: 'No ADS-B position; MLAT lost',
-  adsb_lost: 'ADS-B position lost in the last 5 minutes',
-  adsb_unconfirmed: 'ADS-B position not confirmed yet',
   check: 'Accuracy check',
 }
 
@@ -47,8 +45,8 @@ const UNAVAILABLE = {
 export const describeReason = reason => REASONS[reason] ?? reason
 // Why a row has no position. Replies were heard, too new yet or not told to be a located radar's: that is not silence.
 export const describeUnplaced = row => describeReason(row.reason === 'no_measurement' && row.bursts ? 'unmatched' : row.reason)
-// The second line of such a row: when it will be placed, for one that sent its own position until lately.
-export const describeWait = row => row.starts_s != null ? `Locating starts in ${formatAge(row.starts_s)}`
+// The second line of such a row.
+export const describeWait = row => row.reason === 'adsb_lost' ? 'Located only while selected or watched'
   : row.reason === 'adsb_unconfirmed' ? 'Not located while it sends ADS-B' : describeWhy(row.why)
 export const describeWhy = why => WHY[why] ?? why
 
@@ -186,17 +184,17 @@ export function sortAircraft(rows) {
 }
 
 export const isPlaced = row => row.grade in RANK
+// It sends ADS-B, so it is placed only when chosen.
+export const isSender = row => row.reason === 'adsb_lost' || row.reason === 'adsb_unconfirmed'
 // It would be placed if radars were heard questioning it.
-// It had ADS-B a moment ago: too soon to be placed.
-export const isRecent = row => row.reason === 'adsb_lost' || row.reason === 'adsb_unconfirmed'
 export const isIdle = row => row.reason === 'not_answering'
 
 // Those only carried on count apart: nothing has measured them lately.
 export function countGrades(rows) {
   const placed = rows.filter(isPlaced)
   const projected = placed.filter(row => row.place.basis === 'carried').length
-  const idle = rows.filter(isIdle).length, recent = rows.filter(isRecent).length
-  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle - recent, idle, recent }
+  const idle = rows.filter(isIdle).length, senders = rows.filter(isSender).length
+  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle - senders, idle, senders }
 }
 
 const SIDES = ['right', 'left', 'top', 'bottom']

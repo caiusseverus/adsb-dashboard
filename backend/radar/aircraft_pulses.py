@@ -26,7 +26,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, arrivals, beam_at, ecef, slowed
+from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, arrivals, beam_at, ecef, ecef_point, slowed
 from .pulse_cycle import cycle_from_beat, merge_copies
 
 log = logging.getLogger(__name__)
@@ -170,7 +170,7 @@ class PulseTrain:
 
     def of(self, code: int, site: tuple[float, float]) -> bool:
         """Whether it was learnt from the radar where it is listed now."""
-        return self.code == code and math.dist(ecef(*self.site, 0), ecef(*site, 0)) <= MOVED_KM
+        return self.code == code and math.dist(ecef_point(*self.site, 0), ecef_point(*site, 0)) <= MOVED_KM
 
     def stop_clock(self) -> None:
         """The receiver's clock began again: only the sequence still holds."""
@@ -582,7 +582,7 @@ class PulseSequences:
             beam = beam_at(reports, us) if us not in measured else None
             if beam is None or not train.of(beam.code, (beam.lat, beam.lon)):
                 continue                     # its sequence can be from before it changed place or code
-            least = math.dist(ecef(beam.lat, beam.lon, 0.05), self._receiver_xyz)
+            least = math.dist(ecef_point(beam.lat, beam.lon, 0.05), self._receiver_xyz)
             left = train.expected(us - MAX_PATH_KM / speed, us - least / speed, us)
             if len(left) == 1:
                 out.append(Path(us, radar_id, (us - left[0]) * speed, beam.azimuth(us), 1))

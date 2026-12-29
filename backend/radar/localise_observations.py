@@ -50,12 +50,10 @@ class Beam:
         return (self.offset_deg + 360 * (us - self.epoch_us) / (self.period_s * 1e6)) % 360
 
 
-# 98 % of ADS-B gaps over 30 s end within 5 minutes (two recordings), so an aircraft
-# counts as one that sends it for adsb_s after its last position.
 @dataclass(frozen=True, slots=True)
 class Freshness:
     heard_s: float = 30
-    adsb_s: float = 300
+    adsb_s: float = 60  # the dashboard shows its own position no longer than this
     mlat_s: float = 15
     altitude_s: float = 15
 
@@ -67,7 +65,8 @@ class TargetEligibility:
     altitude_ft: int | None = None
     altitude_source: str | None = None
     maybe_ground: bool = False
-    adsb_age_s: float | None = None  # of one left out for the position it sent
+    adsb_age_s: float | None = None  # since the last position it sent itself
+    sends_adsb: bool = False         # it has sent one, or part of one
 
 
 def _finite(value):
@@ -86,8 +85,10 @@ def target_eligibility(icao: int, aircraft: dict | None,
                        policy: Freshness = Freshness()) -> TargetEligibility:
     """Classify a live aircraft snapshot without forwarding its coordinates.
 
-    Those that send no ADS-B position are eligible, with or without MLAT. One
-    ADS-B position is enough to be left out, trusted yet or not.
+    Those that sent no ADS-B position lately are eligible, with or without MLAT.
+    One such position is enough to be left out, trusted yet or not. sends_adsb
+    is of one that has ever sent any while tracked: whether to place it is up to
+    the caller.
 
     get_aircraft_live already masks unreliable barometric altitudes. Its position
     is the latest fix alone, so use that with its source; adsb_age_s is of the last
@@ -124,7 +125,7 @@ def target_eligibility(icao: int, aircraft: dict | None,
         else:
             adsb_age = last
     if _fresh(adsb_age, policy.adsb_s):
-        return TargetEligibility(False, "fresh_adsb", adsb_age_s=adsb_age)
+        return TargetEligibility(False, "fresh_adsb", adsb_age_s=adsb_age, sends_adsb=True)
     if _fresh(mlat_age, policy.mlat_s):
         reason = "mlat"
     elif mlat or mlat_age is not None:
@@ -138,7 +139,8 @@ def target_eligibility(icao: int, aircraft: dict | None,
     # readsb exposes its "ground" altitude as zero in AircraftState, but a low
     # aircraft in high pressure reports 0 ft too, so zero is only a warning.
     return TargetEligibility(True, reason, altitude, "barometric" if altitude is not None else None,
-                             altitude == 0 and aircraft.get("on_ground") is not False)
+                             altitude == 0 and aircraft.get("on_ground") is not False, adsb_age,
+                             adsb_age is not None or bool(aircraft.get("adsb_position_heard")))
 
 
 def _group_sites(origins, overrides):

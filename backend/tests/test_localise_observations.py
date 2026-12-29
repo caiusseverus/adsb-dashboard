@@ -161,17 +161,19 @@ def test_eligibility_live_restore_and_intermittent_mlat():
     assert never.eligible and never.reason == "never_positioned"
     assert never.altitude_ft == 9100 and never.altitude_source == "barometric"
     half = store.target(icao, aircraft(adsb_position_heard=True))
-    assert half.eligible and half.reason == "incomplete_adsb"
-    for mlat, limit in [(False, 300), (True, 15)]:
+    assert half.eligible and half.reason == "incomplete_adsb" and half.sends_adsb and not never.sends_adsb
+    for mlat, limit in [(False, 60), (True, 15)]:
         row = aircraft(mlat=mlat, last_pos_age=limit+1, pos_confident=True, lat=51.2, lon=0.0)
         stale = store.target(icao, row)
         assert stale.eligible and stale.reason == ("intermittent_mlat" if mlat else "stale_adsb")
+        assert stale.sends_adsb != mlat
         row["last_pos_age"] = limit
         restored = store.target(icao, row)
         assert (restored.eligible, restored.reason) == ((True, "mlat") if mlat else (False, "fresh_adsb"))
         assert "lat" not in restored.__slots__
     assert not store.target(icao, aircraft(last_pos_age=3, pos_confident=False)).eligible  # its first ADS-B position
     assert not store.target(icao, aircraft(mlat_age_s=12, adsb_age_s=32)).eligible
+    assert store.target(icao, aircraft(mlat_age_s=12, adsb_age_s=900)).sends_adsb  # MLAT has it, but it has sent its own
     assert target_eligibility(icao, aircraft(mlat_age_s=12), Freshness(mlat_s=10)).reason == "intermittent_mlat"
 
 

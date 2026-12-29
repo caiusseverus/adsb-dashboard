@@ -24,7 +24,7 @@ from itertools import combinations
 
 import numpy as np
 
-from .aircraft_ranging import MAX_RANGE_KM, Path, azimuth, ecef, hearing_km, wrap
+from .aircraft_ranging import MAX_RANGE_KM, Path, azimuth, ecef, ecef_point, hearing_km, wrap
 
 WINDOW_US = 30e6
 KM_PER_DEG = 111.195
@@ -191,23 +191,26 @@ def _on_path(radar: Radar, receiver, deg, km):
     return _travel(radar.lat, radar.lon, deg, (km * km - base * base) / (2 * (km - base * math.cos(angle))))
 
 
+def _cross(a, b):
+    return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+
+
 def _crossing(a: Radar, deg_a, b: Radar, deg_b):
     """Where two bearings cross ahead of both radars, or None if they run too nearly alike."""
     def plane(r, deg):
         la, lo, t = map(math.radians, (r.lat, r.lon, deg))
-        up = np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
-        east = np.array([-math.sin(lo), math.cos(lo), 0.0])
-        ahead = np.cross(up, east) * math.cos(t) + east * math.sin(t)
-        return up, ahead, np.cross(up, ahead)
+        up = math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)
+        north, east = (-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)), (-math.sin(lo), math.cos(lo), 0.0)
+        ahead = tuple(n * math.cos(t) + e * math.sin(t) for n, e in zip(north, east))
+        return up, ahead, _cross(up, ahead)
     (ua, aa, na), (ub, ab, nb) = plane(a, deg_a), plane(b, deg_b)
-    line = np.cross(na, nb)
-    size = np.linalg.norm(line)
+    line = _cross(na, nb)
+    size = math.hypot(*line)
     if size < math.sin(math.radians(MIN_CROSSING_DEG)):
         return None
-    p = line / size
-    if p @ ua < 0:
-        p = -p
-    if p @ ub <= 0 or p @ aa <= 0 or p @ ab <= 0:
+    size = math.copysign(size, math.sumprod(line, ua))
+    p = tuple(x / size for x in line)
+    if any(math.sumprod(p, way) <= 0 for way in (ub, aa, ab)):
         return None
     return math.degrees(math.asin(p[2])), math.degrees(math.atan2(p[1], p[0]))
 
@@ -669,7 +672,7 @@ def _place(at, x):
 
 
 def _apart(a, b):
-    return math.dist(ecef(*a, 0.0), ecef(*b, 0.0))
+    return math.dist(ecef_point(*a, 0.0), ecef_point(*b, 0.0))
 
 
 def _turn_numbers(measured, radars):
