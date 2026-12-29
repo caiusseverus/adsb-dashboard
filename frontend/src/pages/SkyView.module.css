@@ -79,6 +79,7 @@
   display: block;
   max-width: 100%;
   cursor: crosshair;
+  border-radius: calc(4px * var(--round));
 }
 
 .horizonCanvas:active {
@@ -98,6 +99,7 @@
   white-space: nowrap;
   z-index: 10;
   line-height: 1.6;
+  border-radius: calc(6px * var(--round));
 }
 
 .tooltipIcao {
@@ -155,6 +157,7 @@
   font-size: .8rem;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  border-radius: calc(8px * var(--round));
 }
 .summary {
   display: flex;
@@ -165,7 +168,7 @@
 }
 .analysis strong, .analysis h3 { font-size: .88rem; color: var(--text); }
 .analysis h3 { margin: .5rem 0; }
-.ramp { width: 145px; height: 8px; }
+.ramp { width: 145px; height: 8px; border-radius: calc(4px * var(--round)); }
 .breakdown {
   display: grid;
   grid-template-columns: 1fr 1fr;

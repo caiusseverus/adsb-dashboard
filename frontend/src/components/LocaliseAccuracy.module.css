@@ -34,6 +34,7 @@
   height: clamp(320px, 62vh, 760px);
   border: 1px solid var(--border);
   background: var(--inset);
+  border-radius: calc(8px * var(--round));
 }
 
 .figure figcaption {

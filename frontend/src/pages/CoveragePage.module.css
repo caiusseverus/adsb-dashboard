@@ -40,6 +40,7 @@
   overflow: hidden;
   background: var(--bg);
   border: 1px solid var(--border);
+  border-radius: calc(8px * var(--round));
 }
 
 /* How each read stands, in a corner where the view stays usable */
@@ -56,8 +57,9 @@
   z-index: 3;
 }
 .notice {
-  background: rgb(19 36 47 / 92%);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   border: 1px solid var(--border-control);
+  border-radius: calc(6px * var(--round));
 }
 .notice button { pointer-events: auto; }
 
@@ -137,6 +139,7 @@
   padding: 0.3rem 0.5rem;
   background: var(--surface);
   border: 1px solid var(--line);
+  border-radius: calc(6px * var(--round));
 }
 .tlDate::-webkit-calendar-picker-indicator { filter: invert(0.5); }
 
@@ -186,7 +189,7 @@
 .page button, .page select { cursor: pointer; }
 .page button:disabled { opacity: .5; }
 .meta, .drawer, .legend { color: var(--text-muted); font-size: 12px; gap: 8px 14px; }
-.drawer { background: var(--inset); padding: 8px; }
+.drawer { background: var(--inset); padding: 8px; border-radius: calc(6px * var(--round)); }
 .drawer label { display: inline-flex; align-items: center; gap: 4px; }
 .drawer input { width: 118px; }
 .drawer input[type=number] { width: 92px; }
@@ -204,7 +207,7 @@
   z-index: 1;
   padding: 1px 6px;
   color: var(--text-muted);
-  background: rgb(14 27 39 / 80%);
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
   font-size: 0.75rem;
   pointer-events: none;
 }
@@ -215,11 +218,12 @@
   left: 10px;
   max-width: calc(100% - 105px);
   padding: 6px 10px;
-  background: rgb(19 36 47 / 92%);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   color: var(--text);
   font-size: 12px;
   pointer-events: none;
   z-index: 3;
+  border-radius: calc(6px * var(--round));
 }
 @media (max-width: 780px) {
   .page { padding: 8px; gap: 6px; }

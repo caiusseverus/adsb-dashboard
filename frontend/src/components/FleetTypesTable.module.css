@@ -2,6 +2,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 1rem;
+  border-radius: calc(8px * var(--round));
 }
 .header, .controls {
   display: flex;
@@ -25,6 +26,7 @@
   background: var(--border);
   color: var(--text-soft);
   padding: 0.1rem 0.5rem;
+  border-radius: calc(10px * var(--round));
 }
 .searchInput { width: 190px; }
 .searchInput::placeholder { color: var(--text-muted); }

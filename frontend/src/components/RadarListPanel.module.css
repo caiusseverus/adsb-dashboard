@@ -4,13 +4,14 @@
   margin-bottom: 0.75rem;
   border: 1px solid var(--line);
   background: var(--inset);
+  border-radius: calc(8px * var(--round));
 }
 
 .label {
   padding: 0 0.25rem;
   border: 0;
   border-radius: 3px;
-  background: rgb(14 27 39 / 80%);
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
   box-shadow: none;
   color: #d2b8ff;
   font-size: 0.75rem;
@@ -23,7 +24,7 @@
 .labelSelected {
   z-index: 1;
   color: var(--bg);
-  background: var(--select);
+  background: var(--radar-open);
   font-weight: 600;
 }
 
@@ -77,6 +78,7 @@
   margin-bottom: 0.75rem;
   padding: 0.75rem;
   border: 1px solid var(--line);
+  border-radius: calc(8px * var(--round));
 }
 
 .editor label {
@@ -136,6 +138,7 @@
   border: 1px solid var(--line);
   background: var(--inset);
   font-size: 0.84rem;
+  border-radius: calc(8px * var(--round));
 }
 
 .detailHeader {
@@ -278,6 +281,7 @@
   border: 1px solid var(--line);
   background: var(--inset);
   font-size: var(--radar-control-text);
+  border-radius: calc(6px * var(--round));
 }
 
 .confidenceLabel {

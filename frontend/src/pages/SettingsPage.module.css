@@ -13,6 +13,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 1rem 1.25rem;
+  border-radius: calc(8px * var(--round));
 }
 
 .cardHeader {
@@ -31,8 +32,8 @@
 .saving { font-size: 0.75rem; color: var(--text-muted); }
 .count  { font-size: 0.75rem; color: var(--text-muted); background: var(--border); border-radius: 10px; padding: 0 6px; }
 
-.badge    { font-size: 0.75rem; color: var(--good); background: #3fb95020; border: 1px solid #3fb95040; padding: 0 6px; }
-.badgeDim { font-size: 0.75rem; color: var(--text-muted); background: var(--border);   border: 1px solid var(--border-control);   padding: 0 6px; }
+.badge    { font-size: 0.75rem; color: var(--good); background: #3fb95020; border: 1px solid #3fb95040; padding: 0 6px; border-radius: calc(4px * var(--round)); }
+.badgeDim { font-size: 0.75rem; color: var(--text-muted); background: var(--border);   border: 1px solid var(--border-control);   padding: 0 6px; border-radius: calc(4px * var(--round)); }
 
 .hint {
   font-size: 0.78rem;
@@ -40,6 +41,8 @@
   margin: 0 0 0.75rem;
   line-height: 1.5;
 }
+
+.looks { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
 
 /* Triggers */
 .triggerList { display: flex; flex-direction: column; gap: 0; }
@@ -86,7 +89,7 @@
   margin: 0 0 0.75rem;
   padding: 0.65rem 1rem;
   color: #ffda88;
-  background: #2c281d;
+  background: var(--warn-tint);
   border-left: 3px solid #e3b341;
   font-size: 0.82rem;
   line-height: 1.5;

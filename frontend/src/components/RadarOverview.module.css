@@ -13,6 +13,7 @@
 .figure {
   padding: .1rem .3rem .1rem .8rem;
   border-left: 1px solid var(--border-control);
+  border-radius: calc(8px * var(--round));
 }
 
 .figure dt,
@@ -54,6 +55,7 @@
   gap: 2px;
   height: 14px;
   overflow: hidden;
+  border-radius: calc(4px * var(--round));
 }
 
 .bar i {
@@ -139,3 +141,5 @@
   margin: 0;
   line-height: 1.4;
 }
+
+:global(:root[data-look='classic']) .figure { padding: 0.7rem 0.85rem; background: var(--inset); border: 1px solid var(--border); }

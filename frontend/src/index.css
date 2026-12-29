@@ -1,4 +1,4 @@
-/* One place for the colours. Text colours read at 4.5:1 or better on --bg, --surface and --border
+/* One place for the colours, in two looks: Atlas, and Classic with data-look on the root (see index.html). Text colours read at 4.5:1 or better on --bg, --surface and --border
    (checked in utils/theme.test.js). Canvas drawings take theirs from utils/theme.js. */
 :root {
   color-scheme: dark;
@@ -17,10 +17,35 @@
   --select-tint: #7fe3e81c;
   --draft: #eee9d9; /* a place not saved yet */
   --emergency-text: #ff7b72;
+  --radar-open: var(--select);
+  --warn-tint: #2c281d;
+  --alert-tint: #2a2426;
+  --round: 0; /* 1 where corners are round */
   --mono: 'Cascadia Code', 'Fira Code', monospace; /* callsigns, registrations, addresses */
   --accent: #58a6ff;
   --good: #3fb950;
   --warn: #d29922;
+}
+
+:root[data-look='classic'] {
+  --bg: #0b0c10;
+  --surface: #161b22;
+  --border: #21262d;
+  --border-control: #30363d;
+  --text: #e6edf3;
+  --text-soft: #c9d1d9;
+  --text-muted: #9da7b3;
+  --inset: #0d1117;
+  --hover: #1c2128;
+  --line: #21262d;
+  --brand: #58a6ff;
+  --select: #79c0ff;
+  --select-tint: #388bfd18;
+  --draft: #39d0d8;
+  --radar-open: #f0883e;
+  --warn-tint: #302618;
+  --alert-tint: #251e1e;
+  --round: 1;
 }
 
 *, *::before, *::after {
@@ -54,7 +79,7 @@ body {
   font-size: 0.8rem;
   background: var(--bg);
   border: 1px solid var(--border-control);
-  border-radius: 0;
+  border-radius: calc(6px * var(--round));
 }
 :where(button) { background: var(--border); }
 :where(button, select, summary, input[type='checkbox'], input[type='radio']) { cursor: pointer; }

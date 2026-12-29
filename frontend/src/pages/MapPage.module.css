@@ -56,6 +56,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   font-size: 0.8rem;
+  border-radius: calc(6px * var(--round));
 }
 
 .map { height: 100%; }
@@ -66,7 +67,7 @@
 
 /* Override Leaflet's default font/attribution colour for dark theme */
 .mapWrap :global(.leaflet-control-attribution) {
-  background: rgb(14 27 39 / 80%);
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
   color: var(--text-muted);
   font-size: 0.75rem;
 }
@@ -104,7 +105,7 @@
 
 /* Permanent aircraft labels — dark theme override for Leaflet tooltip */
 .mapWrap :global(.ac-label) {
-  background: rgb(19 36 47 / 92%);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   border: 1px solid var(--border-control);
   border-radius: 3px;
   color: var(--text-soft);
@@ -129,6 +130,7 @@
   width: 90px;
   height: 7px;
   background: linear-gradient(90deg, #3fb950, #d29922 33%, #388bfd 67%, #bc8cff);
+  border-radius: calc(4px * var(--round));
 }
 
 /* All in one row where there is room. A narrow screen keeps them behind the Filters button. */

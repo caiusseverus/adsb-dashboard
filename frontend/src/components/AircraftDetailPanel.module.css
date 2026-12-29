@@ -105,6 +105,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   cursor: pointer;
   padding: 0 0.5rem;
   line-height: 1;
+  border-radius: calc(4px * var(--round));
 }
 .closeBtn:hover { color: var(--text); background: var(--border); }
 
@@ -212,6 +213,7 @@ a.fieldValue:hover { text-decoration: underline; }
   background: var(--inset);
   border: 1px solid var(--border);
   font-size: 0.82rem;
+  border-radius: calc(5px * var(--round));
 }
 
 .routeCode {
@@ -241,6 +243,7 @@ a.fieldValue:hover { text-decoration: underline; }
   overflow: hidden;
   margin: 0.5rem 0 0;
   border: 1px solid var(--border);
+  border-radius: calc(5px * var(--round));
 }
 
 /* ACAS events */

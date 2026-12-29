@@ -39,6 +39,7 @@
   border: 1px solid var(--border);
   /* Leaflet needs a non-zero height to initialise */
   min-height: 0;
+  border-radius: calc(8px * var(--round));
 }
 
 /* Force Leaflet map to fill its container */

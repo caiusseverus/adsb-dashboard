@@ -4,7 +4,7 @@ import { responseError } from '../utils/serverError'
 import styles from './ReceiverRaster.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { confirmAction } from '../utils/confirm'
-import { INSET, LINE, TEXT_MUTED } from '../utils/theme'
+import { INSET, LINE, LINE_STRONG, LOOK, TEXT_MUTED } from '../utils/theme'
 
 const API = '/api/history/receiver'
 const METRICS = {
@@ -31,7 +31,7 @@ const FROM_READSB = ['aircraft', 'position', 'fresh_adsb', 'fresh_mlat', 'range'
 const SCALES = { Auto: 'Auto scale', Absolute: 'Fixed scale', Deviation: 'Difference from usual' }
 const INFERNO = ['#000004','#160b39','#420a68','#6a176e','#932667','#bc3754','#dd513a','#f37819','#fca50a','#f6d746','#fcffa4']
 const DIFFERENCE = ['#3696ff','#305999','#101420','#aa4524','#ffb657']
-const MISSING = LINE
+const MISSING = LOOK === 'classic' ? LINE_STRONG : LINE
 const FUTURE = INSET
 const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
 const utc = ts => new Date(ts * 1000).toISOString().slice(0, 16)

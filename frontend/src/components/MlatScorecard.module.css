@@ -2,6 +2,7 @@
   background: var(--surface);
   border-top: 1px solid var(--line);
   padding: 1rem 1.25rem;
+  border-radius: calc(8px * var(--round));
 }
 
 
@@ -44,3 +45,5 @@
   font-variant-numeric: tabular-nums;
 }
 .note { margin: .5rem .75rem; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem; }
+
+:global(:root[data-look='classic']) .card { border: 1px solid var(--border); border-top: 3px solid #388bfd; }

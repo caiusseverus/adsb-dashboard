@@ -4,7 +4,7 @@
   gap: 2px;
 }
 
-.groups { padding: 3px; }
+.groups { padding: 3px; border-radius: calc(6px * var(--round)); }
 
 /* A row of its own under the tabs. */
 .views {
@@ -28,6 +28,7 @@
 .groups button {
   padding: .3rem .9rem;
   font-weight: 500;
+  border-radius: calc(4px * var(--round));
 }
 
 .views button {
@@ -48,3 +49,7 @@
   .views { margin-top: -.25rem; }
   .views button { padding: .4rem .7rem; }
 }
+
+:global(:root[data-look='classic']) .groups { background: var(--bg); }
+:global(:root[data-look='classic']) .groups button { border-bottom: 0; }
+:global(:root[data-look='classic']) .groups button[aria-current] { background: var(--surface); }

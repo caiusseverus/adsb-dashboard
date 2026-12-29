@@ -41,9 +41,10 @@
   width: fit-content;
   max-width: 80%;
   padding: 0.4rem 0.75rem;
-  background: #0e1b27e6;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   color: var(--radar-text);
   text-align: center;
+  border-radius: calc(6px * var(--round));
 }
 
 .key {

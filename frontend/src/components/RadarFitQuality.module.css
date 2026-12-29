@@ -24,5 +24,6 @@
   height: 6px;
   background: var(--border);
   display: block;
+  border-radius: calc(4px * var(--round));
 }
 .metric b { text-align: right; }

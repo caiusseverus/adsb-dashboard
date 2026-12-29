@@ -1,7 +1,7 @@
 .panel { container-type: inline-size; margin: 1rem 0; color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .layout { display: grid; grid-template-columns: minmax(0, 42fr) minmax(0, 58fr); gap: 14px; margin-top: 12px; }
-.panel article { background: var(--inset); border: 1px solid var(--line); padding: 15px 18px; min-width: 0; }
+.panel article { background: var(--inset); border: 1px solid var(--line); padding: 15px 18px; min-width: 0; border-radius: calc(10px * var(--round)); }
 .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .right article:last-child { flex: 1; }
 .panel h4 { margin: 0; font-size: 16px; }
@@ -15,8 +15,8 @@
 .panel input[type=range] { width: 100%; accent-color: #7dd3ed; cursor: pointer; margin: 0 0 12px; }
 .estimate button { padding: 0; border: none; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
 .estimate button:hover { text-decoration: underline; }
-.ramp { display: inline-block; width: 62px; height: 7px; background: linear-gradient(90deg,#596984,#89dfed); margin: 0 4px; }
-.panel .summary { background: var(--hover); margin-top: 12px; padding: 10px; }
+.ramp { display: inline-block; width: 62px; height: 7px; background: linear-gradient(90deg,#596984,#89dfed); margin: 0 4px; border-radius: calc(7px * var(--round)); }
+.panel .summary { background: var(--hover); margin-top: 12px; padding: 10px; border-radius: calc(7px * var(--round)); }
 @container (max-width: 840px) {
   .layout { grid-template-columns: 100%; }
 }

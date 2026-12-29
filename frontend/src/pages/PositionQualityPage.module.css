@@ -19,6 +19,7 @@
   border: 1px solid var(--line);
   overflow: auto;
   max-height: 52vh;
+  border-radius: calc(10px * var(--round));
 }
 
 .table {
@@ -52,6 +53,7 @@
   border: 1px solid var(--line);
   padding: 0.75rem;
   background: var(--inset);
+  border-radius: calc(10px * var(--round));
 }
 
 .detailHeader {
@@ -77,6 +79,7 @@
   border: 1px solid var(--line);
   padding: 0.4rem;
   background: var(--inset);
+  border-radius: calc(8px * var(--round));
 }
 
 .chartCard h4 {

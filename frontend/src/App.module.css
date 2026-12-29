@@ -73,7 +73,7 @@
 .notice {
   padding: 0.65rem 1rem;
   color: #ffda88;
-  background: #2c281d;
+  background: var(--warn-tint);
   border-left: 3px solid #e3b341;
   font-size: 0.85rem;
   flex-shrink: 0;
@@ -84,6 +84,7 @@
   min-width: 0;
   border: 1px solid var(--line);
   background: var(--surface);
+  border-radius: calc(8px * var(--round));
 }
 .diagnostic > button {
   width: 100%;
@@ -100,3 +101,5 @@
 
 /* Read out by screen readers. The open tab already shows these words. */
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+:global(:root[data-look='classic']) .header { background: var(--surface); border-bottom: 1px solid var(--border); }

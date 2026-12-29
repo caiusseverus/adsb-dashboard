@@ -31,6 +31,7 @@
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
+  border-radius: calc(8px * var(--round));
   min-width: 0;
 }
 .summary {
@@ -107,3 +108,6 @@
   .df { grid-template-columns: 100px 1fr 55px 40px; font-size: 12px; }
   .cloud { margin-bottom: 54px; height: 180px; }
 }
+
+:global(:root[data-look='classic']) .summary { gap: 1px; overflow: hidden; background: var(--line); border: 1px solid var(--line); border-radius: 8px; }
+:global(:root[data-look='classic']) .summary > div { padding: 12px 15px; background: var(--surface); border-left: 0; }

@@ -63,6 +63,7 @@
   background: transparent;
   color: var(--text-soft);
   cursor: pointer;
+  border-radius: calc(6px * var(--round));
 }
 
 .panel dl {

@@ -10,6 +10,7 @@
   border: 1px solid var(--line);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  border-radius: calc(8px * var(--round));
 }
 
 .card h2 {

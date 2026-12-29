@@ -5,6 +5,7 @@
   color: var(--text-soft);
   font-size: .82rem;
   min-width: 0;
+  border-radius: calc(8px * var(--round));
 }
 
 .header, .actions, .controls, .timeframes, .chips, .facts, .mobileSort {
@@ -55,7 +56,7 @@ td.registration { font-family: var(--mono); }
 .table .sighting_count, .table .absence_seconds { text-align: right; }
 .table tbody tr:hover { background: var(--hover); }
 .militaryRow { background: #bc8cff0b; }
-.badge { display: inline-block; overflow-wrap: normal; font-size: 0.75rem; padding: .08rem .35rem; margin: .1rem .18rem .1rem 0; }
+.badge { display: inline-block; overflow-wrap: normal; font-size: 0.75rem; padding: .08rem .35rem; margin: .1rem .18rem .1rem 0; border-radius: calc(4px * var(--round)); }
 
 .detail td { background: var(--inset); padding: .8rem; }
 .detail h3 { font-size: .83rem; margin: .75rem 0 .5rem; }

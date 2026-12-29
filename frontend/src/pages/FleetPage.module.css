@@ -29,6 +29,7 @@
   border: 1px solid var(--line);
   padding: 1rem;
   min-width: 0;
+  border-radius: calc(8px * var(--round));
 }
 .cardHeader, .cardControls, .sinceBar, .links {
   display: flex;
@@ -74,6 +75,7 @@
   border-left: 1px solid var(--border-control);
   padding: 0.5rem 0.8rem;
   text-align: left;
+  border-radius: calc(6px * var(--round));
 }
 .statBlock:hover, .bar:hover { background: var(--hover); }
 .statValue {
@@ -97,6 +99,7 @@
   color: var(--text-soft);
   font-size: 0.8rem;
   text-align: left;
+  border-radius: calc(4px * var(--round));
 }
 .barLabel { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .barValue { font-variant-numeric: tabular-nums; text-align: right; }

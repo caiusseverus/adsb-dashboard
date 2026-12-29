@@ -66,6 +66,7 @@
   background: var(--radar-surface);
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
+  border-radius: calc(6px * var(--round));
 }
 
 .eventLossNotice strong { color: var(--warn); }
@@ -76,6 +77,7 @@
   border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
   overflow: clip; /* not hidden, which would stop table headings from sticking to the page */
+  border-radius: calc(10px * var(--round));
 }
 
 .card button,

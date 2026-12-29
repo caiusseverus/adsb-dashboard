@@ -9,7 +9,7 @@
   margin-bottom: 0.75rem;
 }
 .controls strong { margin-right: auto; }
-.plot { display: block; width: 100%; height: 252px; margin-bottom: 0.8rem; }
+.plot { display: block; width: 100%; height: 252px; margin-bottom: 0.8rem; border-radius: calc(4px * var(--round)); }
 .details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 1rem; min-height: 96px; }
 .details > div { min-width: 0; }
 .sequence { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-soft); font: 12px/1.55 monospace; }

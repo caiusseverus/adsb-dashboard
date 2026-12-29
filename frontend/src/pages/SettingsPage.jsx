@@ -10,6 +10,7 @@ import { haversineNm } from '../utils/geo'
 import { parsePosition } from '../utils/radarList'
 import DataTable from '../components/DataTable'
 import ServerSettings from '../components/ServerSettings'
+import { LOOK, changeLook } from '../utils/theme'
 import UpdatesSection from '../components/UpdatesSection'
 import { ALERT_FIELDS, MLAT_FIELDS, MORE_GROUPS, RECEIVER_FIELDS } from '../utils/serverSettings'
 
@@ -796,6 +797,28 @@ function Card({ title, hint, children }) {
   )
 }
 
+const LOOK_NAMES = [['atlas', 'Atlas: navy and ivory'], ['classic', 'Classic: black and grey']]
+
+function AppearanceSection() {
+  const [msg, setMsg] = useState(null)
+  const choose = look => {
+    try { changeLook(look) } catch { setMsg({ ok: false, text: 'Not changed: this browser does not keep settings for this page.' }) }
+  }
+  return (
+    <Card title="Appearance" hint="Kept in this browser only. The page loads again when you change it, so save other changes first.">
+      <div className={styles.looks} role="radiogroup" aria-label="Look of the dashboard">
+        {LOOK_NAMES.map(([look, name]) => (
+          <label key={look}>
+            <input type="radio" name="look" checked={LOOK === look} onChange={() => choose(look)} />
+            <span className={styles.toggleLabel}>{name}</span>
+          </label>
+        ))}
+      </div>
+      <Message msg={msg} />
+    </Card>
+  )
+}
+
 export default function SettingsPage({ onLocalise, onReceiver, onSettings }) {
   const server = useSettings('/api/settings')
   return (
@@ -811,6 +834,7 @@ export default function SettingsPage({ onLocalise, onReceiver, onSettings }) {
       <WatchlistSection />
       <CastSection />
       <LocationSection onChange={onLocalise} />
+      <AppearanceSection />
       <BackupSection />
       <MergeSection />
       <Card title="More settings">

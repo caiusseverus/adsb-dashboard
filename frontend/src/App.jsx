@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } fro
 import { liveReason, liveStatus } from './utils/liveStatus'
 import { usePreference } from './hooks/usePreference'
 import SweepMark from './components/SweepMark'
+import { LOOK } from './utils/theme'
 import { useAddressPage, useAddressText } from './hooks/useUrlState'
 import { address, changeAddress, closeAircraft, icaoAddress, openAircraft, openPage, openPageWith, periodOf, wholeNumber } from './utils/address'
 import StatsBar from './components/StatsBar'
@@ -273,7 +274,7 @@ export default function App() {
     <div className={FULL_HEIGHT.has(tab) ? styles.fullHeight : styles.layout}>
       <header ref={headerRef} className={styles.header}>
         <div className={styles.title}>
-          <SweepMark />
+          {LOOK === 'classic' ? <span>📡</span> : <SweepMark />}
           ADS-B Dashboard
           <VersionLink version={version} />
         </div>

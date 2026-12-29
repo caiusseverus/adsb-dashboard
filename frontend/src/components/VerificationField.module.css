@@ -8,6 +8,7 @@
   background: var(--inset);
   border: 1px solid var(--line);
   aspect-ratio: 1;
+  border-radius: calc(8px * var(--round));
 }
 .layers canvas {
   position: absolute;

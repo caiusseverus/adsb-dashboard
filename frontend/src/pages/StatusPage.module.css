@@ -48,6 +48,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
+  border-radius: calc(8px * var(--round));
 }
 
 .cardHeader {

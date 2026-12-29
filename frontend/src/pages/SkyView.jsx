@@ -10,7 +10,7 @@ import { useSkyData } from '../hooks/useSkyData'
 import SkyCursor from '../components/SkyCursor'
 import { SkyAnalysis } from '../components/SkyAnalysis'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
-import { BG, LINE, LINE_STRONG, SELECT, TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
+import { BG, LINE, LINE_STRONG, SELECT, TERRAIN_EDGES, TERRAIN_FILLS, TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
 import PlotList from '../components/PlotList'
 import { useWidth } from '../hooks/useWidth'
 import { useUrlState } from '../hooks/useUrlState'
@@ -315,8 +315,8 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
     if (terrainRanges?.profiles?.length === 4) {
       const { profiles } = terrainRanges
       // Colours: lightest (farthest, 100 nm) → darkest (closest, 25 nm)
-      const fills    = ['#1d221f', '#232620', '#2a2a21', '#332f22']
-      const outlines = ['#454034', '#4d4737', '#554d3a', '#5e543d']
+      const fills    = TERRAIN_FILLS
+      const outlines = TERRAIN_EDGES
       // Draw farthest layer first, closest last
       for (let i = profiles.length - 1; i >= 0; i--) {
         const profile = profiles[i]

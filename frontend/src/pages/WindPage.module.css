@@ -30,6 +30,7 @@
   min-height: 0;
   border: 1px solid var(--border);
   overflow: hidden;
+  border-radius: calc(8px * var(--round));
 }
 .mapWrap:global(.leaflet-container) { background: var(--bg); }
 
@@ -42,13 +43,14 @@
   line-height: 1.15;
   text-align: center;
   text-shadow: 0 0 3px var(--bg), 0 0 3px var(--bg), 0 0 5px var(--bg);
+  border-radius: calc(8px * var(--round));
 }
 .place svg { flex: none; filter: drop-shadow(0 0 2px var(--bg)); }
-.place span, .place small { padding: 0 0.3rem; background: rgb(14 27 39 / 80%); }
+.place span, .place small { padding: 0 0.3rem; background: color-mix(in srgb, var(--bg) 80%, transparent); border-radius: calc(4px * var(--round)); }
 .place span { font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
 .place small { font-size: 0.7rem; color: var(--text-soft); white-space: nowrap; }
-.place:hover, .place:focus-visible { background: rgb(19 36 47 / 92%); outline: 1px solid var(--accent); }
-.place.chosen { background: rgb(19 36 47 / 92%); outline: 2px solid var(--select); }
+.place:hover, .place:focus-visible { background: color-mix(in srgb, var(--surface) 92%, transparent); outline: 1px solid var(--accent); }
+.place.chosen { background: color-mix(in srgb, var(--surface) 92%, transparent); outline: 2px solid var(--select); }
 .weak { opacity: 0.6 !important; }
 .weak:hover, .weak:focus-visible, .weak.chosen { opacity: 1 !important; }
 
@@ -59,6 +61,7 @@
   background: var(--surface);
   border: 1px solid var(--line);
   font-size: 0.8rem;
+  border-radius: calc(8px * var(--round));
 }
 .panel p { margin-top: 0.6rem; color: var(--text-muted); }
 .panelHead { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }

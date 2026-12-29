@@ -26,11 +26,12 @@
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 1rem;
+  border-radius: calc(9px * var(--round));
 }
 .health { padding: .8rem 1rem; }
 .good { color: #70d996; }
-.page .fault { margin: 0; padding: .7rem 1rem; color: #ff918c; font-size: .85rem; border: 1px solid #a05e3d; }
-.active { border-color: #a05e3d; background: #2a2426; gap: 1rem; }
+.page .fault { margin: 0; padding: .7rem 1rem; color: #ff918c; font-size: .85rem; border: 1px solid #a05e3d; border-radius: calc(9px * var(--round)); }
+.active { border-color: #a05e3d; background: var(--alert-tint); gap: 1rem; }
 .active small { margin-left: .45rem; }
 .active strong { color: #ffab83; }
 .summary { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: .65rem; }
@@ -68,11 +69,11 @@
 .entry:hover { background: var(--hover); }
 .entry[data-open=true] { background: var(--select-tint); }
 .entry[data-open=true] > td:first-child { box-shadow: inset 4px 0 var(--select); }
-.badge { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); padding: .2rem .4rem; display: inline-block; font-weight: 600; }
+.badge { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); padding: .2rem .4rem; display: inline-block; font-weight: 600; border-radius: calc(4px * var(--round)); }
 .page .candidates { margin-top: .6rem; }
 .empty, .error { padding: 1rem 0; text-align: center; }
 .error button, .empty button { margin-left: .6rem; }
-.detail { background: var(--inset); padding: .6rem 1rem; }
+.detail { background: var(--inset); padding: .6rem 1rem; border-radius: calc(6px * var(--round)); }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0,1fr) minmax(0,1.4fr)); gap: .45rem; margin: 1rem 0; overflow-wrap: anywhere; }
 .facts dt { color: var(--text-muted); }
 .facts dd { color: var(--text); }
@@ -124,6 +125,7 @@
   white-space: nowrap;
   font-size: .8rem;
   font-variant-numeric: tabular-nums;
+  border-radius: calc(4px * var(--round));
 }
 
 .eventMap {
@@ -131,4 +133,5 @@
   margin: .75rem 0;
   isolation: isolate;
   background: var(--inset);
+  border-radius: calc(6px * var(--round));
 }

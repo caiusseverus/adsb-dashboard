@@ -8,6 +8,7 @@
 .card {
   padding: .1rem .3rem .1rem .8rem;
   border-left: 1px solid var(--border-control);
+  border-radius: calc(8px * var(--round));
 }
 
 .value {
@@ -47,3 +48,20 @@
 }
 .metrics:empty { display: none; }
 .metrics b { color: var(--text); font-weight: 600; }
+
+/* Classic: a card for each figure, with a coloured top. */
+:global(:root[data-look='classic']) .bar { gap: .4rem; }
+:global(:root[data-look='classic']) .card {
+  padding: .55rem .15rem;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 2px solid #388bfd;
+}
+:global(:root[data-look='classic']) .card[data-accent='green'] { border-top-color: var(--good); }
+:global(:root[data-look='classic']) .card[data-accent='purple'] { border-top-color: #bc8cff; }
+:global(:root[data-look='classic']) .value { font-weight: 700; }
+@media (max-width: 520px) {
+  :global(:root[data-look='classic']) .bar { gap: .25rem; }
+  :global(:root[data-look='classic']) .card { padding: .4rem .1rem; }
+}

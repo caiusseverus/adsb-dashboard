@@ -3,6 +3,7 @@
   border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
   position: relative;
+  border-radius: calc(8px * var(--round));
 }
 
 .header {
@@ -113,6 +114,7 @@
   pointer-events: none;
   z-index: 50;
   white-space: nowrap;
+  border-radius: calc(5px * var(--round));
 }
 
 .tooltipDate {
