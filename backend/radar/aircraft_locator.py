@@ -101,9 +101,10 @@ class LocatorCore:
         with self._lock:
             self._positions.add(icao, us, lat, lon, height_km)
 
-    def add_replies(self, replies: list[tuple[float, int]]) -> None:
-        """Individual replies, (µs, address). Those from before a clock restart, or after one not yet heard of, go."""
-        clears, newest = self.contacts.clears, self._newest_us
+    def add_replies(self, replies: list[tuple[float, int]], clears: int | None = None) -> None:
+        """Individual replies, (µs, address). Those from before a clock restart, or after one not yet heard of, go.
+        clears: contacts.clears before they were taken from where they waited."""
+        newest = self._newest_us
         if newest:
             replies = [r for r in replies if abs(r[0] - newest) <= KEEP_US]
             self.clusters.add(replies)
@@ -595,8 +596,9 @@ class AircraftLocator:
     def _take_replies(self) -> None:
         waiting = self._aircraft.individual_replies
         if waiting:
+            clears = self.core.contacts.clears
             # The decoder goes on adding meanwhile: only what is there now is taken.
-            self.core.add_replies([(ticks / 12, icao) for ticks, icao in (waiting.popleft() for _ in range(len(waiting)))])
+            self.core.add_replies([(ticks / 12, icao) for ticks, icao in (waiting.popleft() for _ in range(len(waiting)))], clears)
 
     def _solve_all(self, began: float, now: float) -> None:
         heard = self.core.heard()
