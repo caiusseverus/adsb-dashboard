@@ -146,6 +146,7 @@ test('an aircraft that sends ADS-B says that it is only located when chosen', ()
   const lost = { grade: 'none', reason: 'adsb_lost', why: 'stale_adsb' }
   assert.equal(countGrades([lost, { grade: 'none', reason: 'adsb_unconfirmed' }]).senders, 2)
   assert.equal(countGrades([lost]).unplaced, 0)
+  assert.equal(describeUnplaced(lost), 'Sends ADS-B, no position now')
   assert.equal(describeWait(lost), 'Located only while selected or watched')
   assert.equal(describeWait({ reason: 'one_radar', why: 'mlat' }), 'No ADS-B position; MLAT available')
 })

@@ -10,7 +10,7 @@ const REASONS = {
   unmatched: 'Replies heard, none usable yet',
   not_answering: 'Not answering any radar now',
   waiting_turn: 'Waiting for its turn',
-  adsb_lost: 'ADS-B position lost',
+  adsb_lost: 'Sends ADS-B, no position now',
   adsb_unconfirmed: 'ADS-B position not confirmed yet',
   one_radar: 'Only one radar',
   no_crossing: 'Radar bearings do not cross',
