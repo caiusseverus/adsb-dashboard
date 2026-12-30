@@ -39,6 +39,9 @@ SENT_PER_S = 2
 TRAFFIC_STEP = 20        # aircraft
 MIN_TIMED = 100          # with fewer samples the share received says little
 MIN_TRAFFIC_TIMED, MIN_TRAFFIC_MINUTES = 200, 10
+MIN_SHARED_MINUTES = 60  # at the same traffic, for a comparison of two periods
+_KNOWN = range(BANDS - 1)
+FIGURES = ("range", "signal", "weak", "strong_pct", "per_aircraft")  # of receiver_minutes
 _RECENT = 10             # minutes shown on Receiver > Now
 _CLOCK_STEP_S = 5
 
@@ -226,15 +229,82 @@ def received(just, timed, least=MIN_TIMED):
             for j, n in zip(just[:-1], timed[:-1])]
 
 
-def by_traffic(conn: sqlite3.Connection, start: int, end: int) -> list[dict]:
-    """The share of places received against how many aircraft were in the air, all that were heard."""
+def _traffic(conn: sqlite3.Connection, start: int, end: int) -> dict:
+    """The minutes and counts of a period for each step of aircraft in the air, all that were heard."""
     steps = {}
-    for samples, blob in conn.execute(
-            "SELECT samples, counts FROM freshness_minutes WHERE ts >= ? AND ts < ? AND counts IS NOT NULL AND version = ?",
+    for ts, samples, blob in conn.execute(
+            "SELECT ts, samples, counts FROM freshness_minutes WHERE ts >= ? AND ts < ? AND counts IS NOT NULL AND version = ?",
             (start, end, VERSION)):
         adsb, other = msgpack.unpackb(blob)
-        step = steps.setdefault(int((sum(adsb[0]) + sum(other[0])) / samples // TRAFFIC_STEP), [0, [0] * BANDS, [0] * BANDS])
-        step[0] += 1
-        step[1:] = _sum((step[1], adsb[3])), _sum((step[2], adsb[4]))
-    return [{"aircraft": i * TRAFFIC_STEP, "minutes": minutes, "timed": timed, "received": received(just, timed, MIN_TRAFFIC_TIMED)}
-            for i, (minutes, timed, just) in sorted(steps.items()) if minutes >= MIN_TRAFFIC_MINUTES]
+        step = steps.setdefault(int((sum(adsb[0]) + sum(other[0])) / samples // TRAFFIC_STEP),
+                                {"ts": [], **{name: [0] * BANDS for name in ("n", "complete", "timed", "just")}})
+        step["ts"].append(ts)
+        for name, counts in (("n", adsb[0]), ("complete", adsb[1]), ("timed", adsb[3]), ("just", adsb[4])):
+            step[name] = _sum((step[name], counts))
+    return steps
+
+
+def by_traffic(conn: sqlite3.Connection, start: int, end: int) -> list[dict]:
+    """The share of places received against how many aircraft were in the air."""
+    return [{"aircraft": i * TRAFFIC_STEP, "minutes": len(step["ts"]), "timed": step["timed"],
+             "received": received(step["just"], step["timed"], MIN_TRAFFIC_TIMED)}
+            for i, step in sorted(_traffic(conn, start, end).items()) if len(step["ts"]) >= MIN_TRAFFIC_MINUTES]
+
+
+def _matched(cells, scale=1.0):
+    """Both means over cells of (before, after, weight), each cell counting the same on either side."""
+    weight = sum(w for *_, w in cells)
+    return None if not weight else {
+        side: round(scale * sum(cell[k] * cell[2] for cell in cells) / weight, 2) for k, side in enumerate(("before", "after"))}
+
+
+def compare(conn: sqlite3.Connection, before: tuple[int, int], after: tuple[int, int]) -> dict:
+    """Two periods at the same number of aircraft and, for what is counted by distance, the same distance.
+
+    Traffic alone moves these figures by more than most changes to a receiver do. So only what both periods have is
+    compared, and the smaller count of the two is the weight on both sides.
+    """
+    periods = [_traffic(conn, *period) for period in (before, after)]
+    answer = {"minutes": [sum(len(step["ts"]) for step in steps.values()) for steps in periods],
+              "points": [], "bands": [None] * len(_KNOWN), "overall": None, "compared": 0, "figures": {}}
+    shared = {i: [steps[i] for steps in periods] for i in sorted(periods[0].keys() & periods[1].keys())
+              if all(len(steps[i]["ts"]) >= MIN_TRAFFIC_MINUTES for steps in periods)}
+    if sum(min(len(step["ts"]) for step in pair) for pair in shared.values()) < MIN_SHARED_MINUTES:
+        return answer
+
+    def cells(count, of, band):
+        return [(a[count][band] / a[of][band], b[count][band] / b[of][band], min(a[of][band], b[of][band]))
+                for a, b in shared.values() if min(a[of][band], b[of][band]) >= MIN_TRAFFIC_TIMED]
+
+    places = [cells("just", "timed", band) for band in _KNOWN]
+    scale = 100 / (JUST_S * SENT_PER_S)
+    answer["bands"] = [_matched(band, scale) for band in places]
+    answer["overall"] = _matched(sum(places, []), scale)
+    checks = min(sum(sum(step["timed"]) for step in steps.values()) for steps in periods)
+    answer["compared"] = round(100 * sum(w for band in places for *_, w in band) / checks) if checks else 0
+    answer["points"] = [{"aircraft": i * TRAFFIC_STEP, **{
+        side: received(step["just"], step["timed"], MIN_TRAFFIC_TIMED) for side, step in zip(("before", "after"), pair)}}
+        for i, pair in shared.items()]
+    complete = _matched(sum((cells("complete", "n", band) for band in _KNOWN), []), 100)
+    if complete:
+        answer["figures"]["complete"] = complete
+    answer["figures"].update(_figures(conn, before, after, shared))
+    return answer
+
+
+def _figures(conn, before, after, shared):
+    """What the receiver's own minutes say, at the same number of aircraft."""
+    rows = [{ts: values for ts, *values in conn.execute(
+        f"SELECT ts, {', '.join(FIGURES)} FROM receiver_minutes WHERE ts >= ? AND ts < ?", period)} for period in (before, after)]
+    figures = {}
+    for k, name in enumerate(FIGURES):
+        cells = []
+        for pair in shared.values():
+            values = [[v for ts in step["ts"] if ts in minutes and (v := minutes[ts][k]) is not None]
+                      for step, minutes in zip(pair, rows)]
+            least = min(map(len, values))
+            if least >= MIN_TRAFFIC_MINUTES:
+                cells.append((*(sum(v) / len(v) for v in values), least))
+        if sum(w for *_, w in cells) >= MIN_SHARED_MINUTES:
+            figures[name] = _matched(cells)
+    return figures

@@ -76,6 +76,41 @@ async def reception(response: Response, days: int = 7):
     return await page_queries.run(_at_now, _reception, days)
 
 
+_CHANGE_S = 600  # left out on either side of a change, which takes a while and is noted by hand
+
+
+def _comparison(db, now: int, at: int, days: int) -> dict:
+    """The days before and after a change to the receiver, up to the change next to it."""
+    first = at - days * _DAY
+    last = min(at + days * _DAY, now)
+    with db._connect() as conn:
+        notes = [e for e in _events(conn, first, last) if abs(e["ts"] - at) > _CHANGE_S]
+        earlier = next((e for e in reversed(notes) if e["ts"] < at), None)
+        later = next((e for e in notes if e["ts"] > at), None)
+        # Whole minutes only.
+        before = (-(-(earlier["ts"] + _CHANGE_S if earlier else first) // 60) * 60, (at - _CHANGE_S) // 60 * 60)
+        after = (-(-(at + _CHANGE_S) // 60) * 60, (later["ts"] - _CHANGE_S if later else last) // 60 * 60)
+        result = freshness.compare(conn, before, after)
+    minutes = result.pop("minutes")
+    return {"at": at, "step": freshness.TRAFFIC_STEP, "bands_nm": freshness.BANDS_NM, "timed": config.INGEST_MODE == "beast",
+            **{side: {"start": start, "end": max(start, end), "minutes": n, "note": note}
+               for side, (start, end), n, note in zip(("before", "after"), (before, after), minutes, (earlier, later))},
+            **result}
+
+
+@router.get("/reception/compare")
+async def compare_reception(response: Response, at: int, days: int = 3):
+    if days not in (1, 3, 7, 14):
+        raise HTTPException(422, "Choose 1, 3, 7 or 14 days")
+    now = int(time.time())
+    if at > now:
+        raise HTTPException(422, "Time is in the future.")
+    if at < now - freshness.KEEP_DAYS * _DAY:
+        raise HTTPException(422, f"Choose a time in the last {freshness.KEEP_DAYS} days.")
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return await page_queries.run(_at_now, _comparison, at, days)
+
+
 _QUALITY_COLUMNS = """
     , SUM(r.signal_measured) AS signal_measured, SUM(r.signal_missing) AS signal_missing,
       SUM(r.signal_zero) AS signal_zero, SUM(r.signal_max) AS signal_max,

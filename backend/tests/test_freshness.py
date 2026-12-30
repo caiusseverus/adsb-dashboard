@@ -1,4 +1,5 @@
 """Freshness counts: who is counted, when a value is up to date, and how minutes are kept."""
+import asyncio
 import json
 import random
 import sqlite3
@@ -6,13 +7,14 @@ import time
 
 import msgpack
 import pytest
+from fastapi import HTTPException, Response
 
 import aircraft_state as state
 import config
 import freshness
 from db import StatsDB
 from freshness import BANDS, LIMITS, VALUES, Sampler
-from receiver_insights import _freshness_history, _reception, _reference, _timeline
+from receiver_insights import _comparison, _freshness_history, _reception, _reference, _timeline, compare_reception
 from tests.test_live_values_expire import KEY, TICKS, Receiver, _fly, airborne, all_call, identity_reply, squitter
 
 NOW = 1_790_000_040.0  # on a whole minute
@@ -404,3 +406,94 @@ def test_minutes_from_before_are_read_with_the_new_ones(db):
     both = _freshness_history(db, end, 24)["points"][-1]
     assert both["n"][0] == 205 and both["minutes"] == 2 and both["received"][0] == 50
     assert _reception(db, end, 1)["points"] == []
+
+
+DAY = 86400
+
+
+def period(db, start, minutes, near, just, other=0, **figures):
+    for i in range(minutes):
+        flown(db, start + 60 * i, near, just, other)
+        if figures:
+            with db._connect() as conn:
+                conn.execute(f"INSERT INTO receiver_minutes (ts, {', '.join(figures)}) VALUES (?{', ?' * len(figures)})",
+                             (start + 60 * i, *figures.values()))
+
+
+def note(db, ts, label):
+    with db._connect() as conn:
+        conn.execute("INSERT INTO receiver_annotations (ts, label) VALUES (?, ?)", (ts, label))
+
+
+def test_more_traffic_alone_is_no_difference(db):
+    at = int(NOW) - 2 * DAY
+    # The same reception on both sides: 75 % with 10 aircraft, 25 % with 100. Mostly quiet before, mostly busy after.
+    period(db, at - 40000, 200, 60, 36), period(db, at - 20000, 60, 600, 120)
+    period(db, at + 20000, 60, 60, 36), period(db, at + 40000, 200, 600, 120)
+    answer = _comparison(db, int(NOW), at, 1)
+    assert answer["overall"]["before"] == answer["overall"]["after"]
+    assert answer["bands"][0] == answer["overall"] and answer["bands"][1:] == [None] * 3
+    assert answer["before"]["minutes"] == answer["after"]["minutes"] == 260
+    assert [(p["aircraft"], p["before"][0], p["after"][0]) for p in answer["points"]] == [(0, 75, 75), (100, 25, 25)]
+    json.dumps(answer)
+
+
+def test_a_loss_is_found_at_its_size(db):
+    at = int(NOW) - 2 * DAY
+    period(db, at - 40000, 70, 60, 36), period(db, at - 20000, 70, 600, 240)
+    period(db, at + 20000, 70, 60, 24), period(db, at + 40000, 300, 600, 192)
+    answer = _comparison(db, int(NOW), at, 1)
+    # Weighted by checks: 60 with few aircraft for every 600 with many, on both sides.
+    assert answer["overall"] == {"before": pytest.approx((75 + 500) / 11, abs=.01), "after": pytest.approx((50 + 400) / 11, abs=.01)}
+    assert answer["compared"] == 100
+
+
+def test_nothing_is_said_without_enough_in_common(db):
+    at = int(NOW) - 2 * DAY
+    period(db, at - 40000, 100, 60, 36), period(db, at + 20000, 100, 600, 120)
+    apart = _comparison(db, int(NOW), at, 1)
+    assert apart["overall"] is None and apart["points"] == [] and apart["figures"] == {} and apart["compared"] == 0
+    period(db, at + 40000, 59, 60, 36)
+    assert _comparison(db, int(NOW), at, 1)["overall"] is None
+    period(db, at + 40000 + 59 * 60, 1, 60, 36)
+    assert _comparison(db, int(NOW), at, 1)["overall"]["after"] == 75
+    assert _comparison(db, int(NOW), int(NOW) - 60, 1)["after"]["minutes"] == 0  # just changed
+
+
+def test_a_comparison_stops_at_the_next_change(db):
+    at = int(NOW) - 3 * DAY
+    for start in (at - 2 * DAY, at + 30000, at + 60000):
+        period(db, start, 70, 60, 12)
+    period(db, at - 30000, 70, 60, 36)
+    period(db, at - 60 * 9, 9, 60, 0), period(db, at, 10, 60, 0)   # while the change was made
+    note(db, at - DAY, "New filter"), note(db, at, "Gain 18"), note(db, at + 120, "Gain 17"), note(db, at + 50000, "Antenna moved")
+    answer = _comparison(db, int(NOW), at, 3)
+    assert (answer["overall"], answer["before"]["minutes"], answer["after"]["minutes"]) == ({"before": 75, "after": 25}, 70, 70)
+    assert (answer["before"]["note"]["label"], answer["after"]["note"]["label"]) == ("New filter", "Antenna moved")
+    assert answer["before"]["start"] == at - DAY + 600 and answer["after"]["end"] == (at + 50000 - 600) // 60 * 60
+    assert _comparison(db, int(NOW), at - DAY - 7, 1)["before"]["note"] is None
+
+
+def test_other_figures_at_the_same_traffic(db):
+    at = int(NOW) - 2 * DAY
+    period(db, at - 40000, 100, 60, 36, signal=-20, range=100), period(db, at - 20000, 60, 600, 120, signal=-10, range=200)
+    period(db, at + 20000, 60, 60, 36, signal=-18, strong_pct=1), period(db, at + 40000, 100, 600, 120, signal=-8, strong_pct=2)
+    figures = _comparison(db, int(NOW), at, 1)["figures"]
+    assert figures == {"complete": {"before": 100, "after": 100}, "signal": {"before": -15, "after": -13}}
+
+
+def test_minutes_without_places_are_not_compared(db):
+    at = int(NOW) - 2 * DAY
+    with db._connect() as conn:
+        packed = msgpack.packb([[[60, 0, 0, 0, 0], [40, 0, 0, 0, 0], []], [[0] * 5, [0] * 5, []]])
+        conn.executemany("INSERT INTO freshness_minutes VALUES (?, 6, 60, 40, ?, 1)", [(at - 9000 + 60 * i, packed) for i in range(100)])
+    period(db, at + 20000, 100, 60, 36)
+    answer = _comparison(db, int(NOW), at, 1)
+    assert answer["before"]["minutes"] == 0 and answer["overall"] is None
+
+
+@pytest.mark.parametrize("at, days", [(10, 3), (-31 * DAY, 3), (-DAY, 2)])
+def test_times_that_cannot_be_compared(at, days):
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(compare_reception(Response(), int(time.time()) + at, days))
+    assert refused.value.status_code == 422
