@@ -34,5 +34,19 @@ export function freshnessPoint(p) {
   if (!p.n) return p
   const point = { ts: p.ts, minutes: p.minutes, events: p.events, complete: share(sum(p.complete), sum(p.n)) }
   p.n.slice(0, -1).forEach((n, i) => { point['band' + i] = n < MIN_SAMPLES ? null : share(p.complete[i], n) })
+  p.received?.forEach((v, i) => { point['received' + i] = v })
   return point
+}
+
+/** Positions received by number of aircraft. A step without a recording is kept empty, so that no line is drawn across it. */
+export function trafficPoints(data) {
+  const { step, points = [] } = data ?? {}
+  if (!points.length) return []
+  const known = new Map(points.map(p => [p.aircraft, p]))
+  const first = points[0].aircraft
+  return Array.from({ length: (points.at(-1).aircraft - first) / step + 1 }, (_, i) => {
+    const aircraft = first + i * step
+    const p = known.get(aircraft)
+    return { ...p, aircraft, middle: aircraft + step / 2, ...Object.fromEntries((p?.received ?? []).map((v, k) => ['received' + k, v])) }
+  })
 }

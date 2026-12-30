@@ -5,6 +5,7 @@ import { MIN_SAMPLES, bandLabels, freshnessPoint, percentTicks } from '../../uti
 import { ResponsiveContainer, ComposedChart, Bar, Line, ReferenceLine, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
 import { Guard, Panel, Days, useHistory, palette, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
+import { ReceptionByTraffic } from './Reception'
 import SignalHeatmap from '../SignalHeatmap'
 import { ADSB, LINE, MLAT, TICK, TOOLTIP } from '../../utils/theme'
 import { fmtDateTime } from '../../utils/format'
@@ -31,6 +32,7 @@ const groups = {
   completeness: [
     ['Complete data · %', ['complete', 'All aircraft with ADS-B']],
     ['Complete data by distance · %', ...bandLabels([50, 100, 150]).map((band, i) => ['band' + i, band])],
+    ['Positions received by distance · %', ...bandLabels([50, 100, 150]).map((band, i) => ['received' + i, band])],
   ],
   range: [
     ['Range (95%) · nm', ['range', 'Range']],
@@ -101,7 +103,8 @@ export function Timeline({ readsb }) {
     {chosen === 'metadata' && <p>Byte 0 and 255 use measured bytes. Missing uses all local inputs. Levels exclude minutes with no measured bytes.</p>}
     {chosen === 'encoding' && <p>100 ft reports as a share of all classified barometric reports. Gaps indicate no classified reports or unavailable data.</p>}
     {complete && <p>Airborne aircraft whose position, altitude, ground speed and track were all heard within 15 seconds.
-      Gaps by distance have fewer than {MIN_SAMPLES} checks.</p>}
+      Gaps by distance have fewer than {MIN_SAMPLES} checks. Positions received is the share of the about two that each aircraft sends every second;
+      its gaps have fewer than 100 checks.</p>}
     <div className={s.chartPair}>
       {!charts.length && <p className={s.empty}>No data for this period</p>}
       {charts.map(([title, ...series]) => <div key={title}>
@@ -187,6 +190,7 @@ const StaticDetails = memo(function StaticDetails() {
 
 export function Diagnostics({ snapshot }) {
   return <>
+    <Guard name="positions received by traffic"><ReceptionByTraffic/></Guard>
     <Guard name="traffic scatter"><TrafficScatter receiver={snapshot?.receiver}/></Guard>
     <StaticDetails/>
   </>

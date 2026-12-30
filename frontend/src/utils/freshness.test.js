@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks } from './freshness.js'
+import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints } from './freshness.js'
 
 const adsb = { n: [100, 10, 0, 40, 50], complete: [90, 5, 0, 20, 0], values: { position: { fresh: [95, 5, 0, 30, 0], age_s: 1.2 } } }
 
@@ -30,4 +30,15 @@ test('percentage axes have even steps and end at 100', () => {
   assert.deepEqual(percentTicks([35]), [20, 40, 60, 80, 100])
   assert.deepEqual(percentTicks([100]), [90, 100])
   assert.deepEqual(percentTicks([0]), [0, 20, 40, 60, 80, 100])
+})
+
+test('positions received are kept by distance, with gaps where nothing was recorded', () => {
+  const p = freshnessPoint({ ts: 1, minutes: 1, ...adsb, received: [91.2, null, null, 20] })
+  assert.deepEqual([p.received0, p.received1, p.received3], [91.2, null, 20])
+  assert.equal(freshnessPoint({ ts: 1, minutes: 1, ...adsb }).received0, undefined)
+  const points = trafficPoints({ step: 20, points: [
+    { aircraft: 20, minutes: 12, timed: [900], received: [90, 80] }, { aircraft: 80, minutes: 30, timed: [900], received: [60, null] }] })
+  assert.deepEqual(points.map(p => [p.middle, p.received0, p.received1]), [[30, 90, 80], [50, undefined, undefined], [70, undefined, undefined], [90, 60, null]])
+  assert.deepEqual(trafficPoints(null), [])
+  assert.deepEqual(trafficPoints({ step: 20, points: [] }), [])
 })

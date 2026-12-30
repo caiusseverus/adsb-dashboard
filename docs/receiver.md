@@ -45,6 +45,19 @@ An aircraft is **complete** when its position, altitude, ground speed and track 
 
 Receiver > History has the same figure under **Performance over time**, as **Complete data**. The counts by distance are kept for 30 days, the overall figure for 365 days, for the usual range on Receiver > Now.
 
+## Positions received
+
+An aircraft in the air sends its position about twice a second, whether or not the frequency is free. **Positions received by traffic**, on Receiver > Now under **More charts**, shows how much of that reaches you with few and with many aircraft in the air, by distance. Receiver > History shows the same share over time, under **Performance over time**, **Complete data**.
+
+The dashboard does not count every message for this. Every 10 seconds it looks at how many aircraft sent a position that arrived in the last 0.4 seconds, by the receiver's own clock. On recordings this came within about 3 percentage points of a real count.
+
+- With more aircraft, more is lost. The likely reason is that messages overlap, but interference and the receiver's own limits can add to it, and day and night differ in more than traffic.
+- Completeness can stay near 100 % while many positions are lost: one every 15 seconds is enough for it.
+- To judge a change to the antenna, gain or filter, compare the same distance and the same traffic before and after.
+- An aircraft that sends fewer than two positions a second looks as if some were lost.
+- It needs Beast input as the only source of positions. In readsb and hybrid modes, positions come from readsb's file and this is not measured.
+- The records are kept for 30 days. A new installation needs about a day, with a quiet night and a busy period, to show the difference.
+
 ## Hardware statistics
 
 In Beast mode, turn on **Read receiver figures from readsb** in Settings, under More settings, and check that the paths there can be read on the computer that runs the dashboard. With Docker, add the folders to `docker-compose.yml` as read-only volumes.

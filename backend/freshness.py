@@ -38,7 +38,7 @@ JUST_S = 0.4             # the shortest time between two places
 SENT_PER_S = 2
 TRAFFIC_STEP = 20        # aircraft
 MIN_TIMED = 100          # with fewer samples the share received says little
-MIN_TRAFFIC_MINUTES = 10
+MIN_TRAFFIC_TIMED, MIN_TRAFFIC_MINUTES = 200, 10
 _RECENT = 10             # minutes shown on Receiver > Now
 _CLOCK_STEP_S = 5
 
@@ -220,9 +220,9 @@ def history(conn: sqlite3.Connection, start: int, end: int, step: int) -> list[d
     return points
 
 
-def received(just, timed):
+def received(just, timed, least=MIN_TIMED):
     """Percentage of the places sent that were received, for each distance; None with too little to go on."""
-    return [round(min(100, 100 * j / n / (JUST_S * SENT_PER_S)), 1) if n >= MIN_TIMED else None
+    return [round(min(100, 100 * j / n / (JUST_S * SENT_PER_S)), 1) if n >= least else None
             for j, n in zip(just[:-1], timed[:-1])]
 
 
@@ -236,5 +236,5 @@ def by_traffic(conn: sqlite3.Connection, start: int, end: int) -> list[dict]:
         step = steps.setdefault(int((sum(adsb[0]) + sum(other[0])) / samples // TRAFFIC_STEP), [0, [0] * BANDS, [0] * BANDS])
         step[0] += 1
         step[1:] = _sum((step[1], adsb[3])), _sum((step[2], adsb[4]))
-    return [{"aircraft": i * TRAFFIC_STEP, "minutes": minutes, "timed": timed, "received": received(just, timed)}
+    return [{"aircraft": i * TRAFFIC_STEP, "minutes": minutes, "timed": timed, "received": received(just, timed, MIN_TRAFFIC_TIMED)}
             for i, (minutes, timed, just) in sorted(steps.items()) if minutes >= MIN_TRAFFIC_MINUTES]

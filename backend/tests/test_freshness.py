@@ -382,7 +382,7 @@ def test_the_share_received_against_traffic(db):
     for i in range(1, 11):
         flown(db, end - 60 * i, 60, 48)              # 10 aircraft
         flown(db, end - 3600 - 60 * i, 120, 48, 60)  # 30, of which 10 without ADS-B
-        flown(db, end - 7200 - 60 * i, 6, 6, 594)    # 100, hardly any with ADS-B
+        flown(db, end - 7200 - 60 * i, 19, 19, 581)  # 100, hardly any with ADS-B
     for i in range(1, 10):
         flown(db, end - 9000 - 60 * i, 300, 0)       # too short a time
     flown(db, end - 8 * 86400, 600, 0)               # too long ago
