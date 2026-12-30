@@ -71,6 +71,7 @@ import hires_buffer
 import memory_cleanup
 import wind
 import gps_record
+import freshness
 import gps_watch
 import memory_policy
 from status import router as status_router, register_health, register_runtime_stats
@@ -1237,6 +1238,7 @@ async def _db_writer_cycle(last_day: str) -> str:
             notifications.reset_daily()
             last_day = today
     await _db_step("receiver_minutes", _write_receiver_minutes)
+    await _db_step("freshness", freshness.sampler.save, stats_db.write_freshness)
     if config.COMMB_DIAGNOSTICS:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb)
     await _db_step("mlat_delays", mlat_delays.save, stats_db.save_mlat_delays)
@@ -1791,6 +1793,18 @@ async def _save_wind() -> None:
         unsaved.popleft()
 
 
+async def _freshness_loop() -> None:
+    """See every few seconds how old each aircraft's values are (freshness.py)."""
+    while True:
+        # On the clock's own tens of seconds, so that every minute has the same number of samples.
+        await asyncio.sleep(freshness.SAMPLE_S - time.time() % freshness.SAMPLE_S)
+        try:
+            now, mono = time.time(), time.monotonic()
+            freshness.sampler.add(await asyncio.to_thread(state.freshness_values, now, mono), now, mono)
+        except Exception:
+            log.exception("Freshness: this round failed, going on with the next")
+
+
 async def _wind_loop() -> None:
     """Collect what the aircraft say about the wind, and save each half hour when it is over (wind.py)."""
     recorder, tried = wind.recorder, 0.0
@@ -2047,6 +2061,9 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
     if config.COMMB_DIAGNOSTICS:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb, True)
+
+    freshness.sampler.close()
+    await _db_step("freshness", freshness.sampler.save, stats_db.write_freshness)
 
     log.info("Shutdown: closing in-progress visits…")
     try:
@@ -2371,6 +2388,7 @@ async def lifespan(app: FastAPI):
     if config.INGEST_MODE == "beast":
         _bg(_wind_loop())
         _bg(_gps_loop())
+        _bg(_freshness_loop())
     if config.MEMORY_POLICY_ENABLED:
         _bg(_memory_guard())
     _bg(_route_enricher())

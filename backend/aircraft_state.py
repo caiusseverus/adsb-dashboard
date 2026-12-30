@@ -40,6 +40,7 @@ from event_state import EventState, EMERGENCY_STATES
 from event_state import LOSS_TIMEOUT as _EVENT_LOSS_TIMEOUT
 import config
 import enrichment
+import freshness
 from beast_clock import MAX_LATE_US, RadarReply, MLAT_TS_MARKER as _MLAT_TS_MARKER, TICKS_PER_S, TICKS_PER_US, BeastClock
 from beast_clock import UAT_TS_MARKER as _UAT_TS_MARKER, UNTIMED as _UNTIMED
 from beast_clock import TimingRef as _TimingRef, measurement_interval as _measurement_interval
@@ -753,6 +754,32 @@ def _measurement_wall(stamp: float, ref: _TimingRef | None, observed_mono: float
     if ref is not None and observed_mono is not None and mono is not None:
         return now - (mono - observed_mono)
     return stamp
+
+
+def _own_position_age(ac: "Aircraft", now: float, mono: float | None) -> float | None:
+    """Seconds since the aircraft itself last gave a place that may be shown. None: none, or not trusted."""
+    sent = ac._own_pos_ts
+    if not sent or not _pos_reliable(ac):
+        return None
+    if sent == ac.last_pos_ts:  # aged as its place on the dashboard is, whatever the wall clock did since
+        sent = _measurement_wall(sent, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
+    return max(0.0, now - sent)
+
+
+def _heard_values(ac: "Aircraft", now: float, mono: float) -> tuple[float | None, list[float | None]]:
+    """Distance and ages for freshness.py. Values from readsb's JSON were not timed here, and count as not heard."""
+    place = _own_position_age(ac, now, mono)
+    altitude = None
+    if ac.altitude is not None and ac._alt_ts and _alt_baro_reliable(ac) and not ac._altitude_cached_readsb:
+        altitude = max(0.0, now - _measurement_wall(ac._alt_ts, ac._alt_ref, ac._radar_alt_observed_mono, now, mono))
+    ages = [place, altitude]
+    for name in freshness.VALUES[2:]:
+        heard = (getattr(ac, name) is not None and name in ac._field_times
+                 and (config.INGEST_MODE == "beast" or ac._field_receipts.get(name) is not None))
+        ages.append(max(0.0, _field_age(ac, name, now, mono)) if heard else None)
+    # An MLAT place since then has taken over the distance.
+    near = place is not None and place <= freshness.PLACE_S and ac._pos_source != "mlat"
+    return ac.range_nm if near else None, ages
 
 
 def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> tuple[dict, bool, bool]:
@@ -2944,10 +2971,8 @@ class AircraftState:
         now, mono = time.time(), time.monotonic()
 
         def shown(ac):
-            sent = ac._own_pos_ts
-            if sent and sent == ac.last_pos_ts:  # aged as its place on the dashboard is, whatever the wall clock did since
-                sent = _measurement_wall(sent, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
-            return sent > 0 and now - sent <= _VALUE_EXPIRY_S and _pos_reliable(ac)
+            age = _own_position_age(ac, now, mono)
+            return age is not None and age <= _VALUE_EXPIRY_S
         with self._lock:
             return [ac.icao for ac in self._aircraft.values() if _aircraft_age(ac, now, mono) <= heard_s and not shown(ac)]
 
@@ -3265,6 +3290,14 @@ class AircraftState:
                 out.append((int(icao, 16), counts, *((ac.lat, ac.lon) if placed else (None, None)),
                             ac.altitude if high else None))
         return out
+
+    def freshness_values(self, now: float, mono: float) -> list[tuple]:
+        """For freshness.py, the airborne aircraft heard from just now: whether it sends ADS-B, its distance from a
+        recent place of its own, and the age of each value or None. The lock is held to copy the list only."""
+        with self._lock:
+            listed = [(ac, icao in self._adsb_sent) for icao, ac in self._aircraft.items()]
+        return [(adsb, *_heard_values(ac, now, mono)) for ac, adsb in listed
+                if _aircraft_age(ac, now, mono) <= freshness.HEARD_S and not _current(ac, "on_ground", now, mono)]
 
     def get_snapshot(self, mode: str = "full") -> dict:
         now, mono = time.time(), time.monotonic()

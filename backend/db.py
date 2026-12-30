@@ -24,6 +24,7 @@ from uuid import uuid4
 import numpy as np
 
 import commb_store
+import freshness
 import config
 import pre_update
 import startup_phase
@@ -381,7 +382,7 @@ class BackupError(Exception):
 _STORAGE_KINDS = {
     "aircraft": ("aircraft_registry", "type_manufacturer_overrides"),
     "visits":   ("visits",),
-    "receiver": ("minute_", "receiver_", "day_", "daily_", "commb_"),
+    "receiver": ("minute_", "receiver_", "day_", "daily_", "commb_", "freshness_"),
     "coverage": ("coverage_",),
     "events":   ("acas_events", "squawk_events", "event_track_points"),
     "radar":    ("radar_", "locate_checks"),
@@ -495,6 +496,7 @@ class StatsDB:
             wind_record.ensure_schema(conn)
             gps_record.ensure_schema(conn)
             commb_store.ensure_schema(conn)
+            freshness.ensure_schema(conn)
             mlat_delay_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} {'INTEGER' if name in QUALITY_METRICS else 'REAL'}"
@@ -1152,6 +1154,10 @@ class StatsDB:
                 [(row["ts"], *(row.get(k) for k in _RECEIVER_COLUMNS)) for row in samples],
             )
 
+    def write_freshness(self, minute: freshness.Minute) -> None:
+        with self._connect() as conn:
+            freshness.write(conn, minute)
+
     def write_readsb_stats(self, ts: int, stats: dict) -> bool:
         """Update SDR/CPR health columns on the minute_stats row for timestamp ts.
 
@@ -1591,6 +1597,7 @@ class StatsDB:
             wind_record.prune(conn)
             gps_record.prune(conn)
             commb_store.prune(conn)
+            freshness.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from db import stats_db
 import config
+import freshness
 import page_queries
 from receiver_raster import _events
 
@@ -27,6 +28,36 @@ async def quality(request: Request, response: Response):
         "available": config.INGEST_MODE != "readsb",
         "altitude_available": config.INGEST_MODE != "readsb" and metrics.native,
     }
+
+
+@router.get("/freshness")
+async def freshness_now(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        # readsb gives finished values without saying when each was heard; only places have a time.
+        "position_only": config.INGEST_MODE == "readsb", "limits_s": freshness.LIMITS,
+        "bands_nm": freshness.BANDS_NM, "recent": freshness.sampler.recent(time.time()),
+    }
+
+
+def _freshness_history(db, now: int, hours: int) -> dict:
+    step = _WINDOWS[hours]
+    end = now // 60 * 60
+    start = end - hours * 3600
+    with db._connect() as conn:
+        points = freshness.history(conn, start, end, step)
+        for event in _events(conn, start, end - 1):
+            points[(event["ts"] - start) // step].setdefault("events", []).append(event)
+    return {"step": step, "points": points, "minutes": sum(p["minutes"] for p in points),
+            "bands_nm": freshness.BANDS_NM}
+
+
+@router.get("/freshness/history")
+async def freshness_history(response: Response, hours: int = 24):
+    if hours not in _WINDOWS:
+        raise HTTPException(422, "Choose 1, 6, 24, 168 or 720 hours")
+    response.headers["Cache-Control"] = "private, max-age=30"
+    return await page_queries.run(_at_now, _freshness_history, hours)
 
 
 _QUALITY_COLUMNS = """
@@ -57,10 +88,12 @@ def _timeline(db, now: int, hours: int, quality: bool = False) -> dict:
                    AVG(r.fresh_adsb) AS fresh_adsb, AVG(r.fresh_mlat) AS fresh_mlat,
                    AVG(r.range) AS range, AVG(r.weak) AS weak, AVG(r.signal) AS signal,
                    AVG(r.p90) AS p90, AVG(r.noise) AS noise, AVG(r.strong_pct) AS strong_pct,
-                   AVG(r.rejected) AS rejected, SUM(r.drops) AS drops
+                   AVG(r.rejected) AS rejected, SUM(r.drops) AS drops,
+                   100.0 * SUM(f.complete) / SUM(f.heard) AS complete
                    {_QUALITY_COLUMNS if quality else ""}
             FROM minutes LEFT JOIN receiver_minutes r USING (ts)
                          LEFT JOIN minute_stats m USING (ts)
+                         LEFT JOIN freshness_minutes f USING (ts)
             GROUP BY slot
         """, {"start": start, "end": end, "step": step}).fetchall()
         events = _events(conn, start, end - 1) if quality else []
@@ -97,8 +130,8 @@ def _reference(db, now: int) -> dict:
             SELECT ts / 86400 AS day, AVG(msgs) AS msgs, AVG(aircraft) AS aircraft,
                    AVG(per_aircraft) AS per_aircraft, AVG(fresh_adsb) AS fresh_adsb,
                    AVG(fresh_mlat) AS fresh_mlat, AVG(range) AS range, AVG(weak) AS weak,
-                   AVG(rejected) AS rejected
-            FROM receiver_minutes WHERE ts >= ? AND ts < ? AND ts / 3600 % 24 = ?
+                   AVG(rejected) AS rejected, 100.0 * SUM(complete) / SUM(heard) AS complete
+            FROM receiver_minutes LEFT JOIN freshness_minutes USING (ts) WHERE ts >= ? AND ts < ? AND ts / 3600 % 24 = ?
             GROUP BY day
         """, ((day - 30) * _DAY, day * _DAY, hour)).fetchall()
     # Epoch day zero was Thursday.
