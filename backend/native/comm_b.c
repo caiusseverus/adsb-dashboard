@@ -24,6 +24,7 @@
 
 #include "readsb.h"
 #include "ais_charset.h"
+#include "decode_api.h"
 
 typedef int (*CommBDecoderFn)(struct modesMessage *, bool);
 
@@ -37,24 +38,35 @@ static int decodeBDS50(struct modesMessage *mm, bool store);
 static int decodeBDS60(struct modesMessage *mm, bool store);
 static int decodeBDS44(struct modesMessage *mm, bool store);
 
+// Array indices are the v1 diagnostic bit positions, independent of commb_format_t.
 static CommBDecoderFn comm_b_decoders[] = {
-    &decodeEmptyResponse,
-    &decodeBDS10,
-    &decodeBDS20,
-    &decodeBDS30,
-    &decodeBDS17,
-    &decodeBDS40,
-    &decodeBDS50,
-    &decodeBDS60,
-    &decodeBDS44
+    [0] = &decodeEmptyResponse,
+    [1] = &decodeBDS10,
+    [2] = &decodeBDS20,
+    [3] = &decodeBDS30,
+    [4] = &decodeBDS17,
+    [5] = &decodeBDS40,
+    [6] = &decodeBDS50,
+    [7] = &decodeBDS60,
+    [8] = &decodeBDS44
 };
 
 void decodeCommB(struct modesMessage *mm) {
+    decodeCommBWithDiagnostics(mm, NULL);
+}
+
+void decodeCommBWithDiagnostics(struct modesMessage *mm, uint64_t *word) {
+    const uint64_t present = UINT64_C(1) << 48;
     mm->commb_format = COMMB_UNKNOWN;
 
     // DR 4 and 5 say that a Comm-B broadcast is waiting, which many aircraft do for a while.
     // Any other DR, or UM, is _probably_ noise. Also skip anything that had errors corrected
-    if ((mm->DR != 0 && mm->DR != 4 && mm->DR != 5) || mm->UM != 0 || mm->correctedbits > 0) {
+    bool bad_dr = mm->DR != 0 && mm->DR != 4 && mm->DR != 5;
+    if (bad_dr || mm->UM != 0 || mm->correctedbits > 0) {
+        if (word) {
+            unsigned reason = bad_dr ? 1 : mm->UM ? 2 : 3;
+            *word = present | (reason << 22);
+        }
         return;
     }
 
@@ -62,14 +74,19 @@ void decodeCommB(struct modesMessage *mm) {
     int bestScore = 0;
     CommBDecoderFn bestDecoder = NULL;
     int ambiguous = 0;
+    unsigned positive = 0, top = 0;
 
     for (unsigned i = 0; i < (sizeof (comm_b_decoders) / sizeof (comm_b_decoders[0])); ++i) {
         int score = comm_b_decoders[i](mm, false);
+        if (score <= 0) continue;
+        positive |= 1u << i;
         if (score > bestScore) {
+            top = 1u << i;
             bestScore = score;
             bestDecoder = comm_b_decoders[i];
             ambiguous = 0;
         } else if (score == bestScore) {
+            top |= 1u << i;
             ambiguous = 1;
         }
     }
@@ -81,6 +98,11 @@ void decodeCommB(struct modesMessage *mm) {
             // decode it
             bestDecoder(mm, true);
         }
+    }
+    if (word) {
+        *word = present | positive | (top << 9) | ((unsigned)mm->commb_format << 18);
+        if (mm->commb_format == COMMB_GICB_CAPS)
+            *word |= (uint64_t)getbits(mm->MB, 1, 24) << 24;
     }
 }
 
@@ -205,7 +227,7 @@ static int decodeBDS17(struct modesMessage *mm, bool store) {
 
 // BDS2,0 Aircraft identification
 
-static int decodeBDS20(struct modesMessage *mm, bool store) {
+static int decodeIdentification(struct modesMessage *mm, bool store, bool debug) {
     char callsign[sizeof(mm->callsign)];
     unsigned char *msg = mm->MB;
 
@@ -239,7 +261,7 @@ static int decodeBDS20(struct modesMessage *mm, bool store) {
             score += 6;
         } else {
             // Invalid
-            if (Modes.debug_callsign) {
+            if (debug) {
                 fprintf(stderr, "%06x %8s (len: %d)\n", mm->addr, callsign, (int) strlen(callsign));
             }
             return 0;
@@ -255,6 +277,10 @@ static int decodeBDS20(struct modesMessage *mm, bool store) {
     }
 
     return score;
+}
+
+static int decodeBDS20(struct modesMessage *mm, bool store) {
+    return decodeIdentification(mm, store, Modes.debug_callsign);
 }
 
 // check if the payload is a valid ACAS payload
@@ -901,5 +927,46 @@ static int decodeBDS44(struct modesMessage *mm, bool store) {
         }
     }
     return score;
+}
+
+// Replay one MB as each candidate in isolation. Never consult the live address
+// filter, update the receiver or expose callsigns, addresses or raw MB bytes.
+void inspect_commb_v1(const uint8_t mb[7], commb_candidate_v1_t candidates[9]) {
+    _Static_assert(sizeof(comm_b_decoders) / sizeof(comm_b_decoders[0]) == 9, "v1 candidate count");
+    for (unsigned i = 0; i < 9; ++i) {
+        struct modesMessage mm = {0};
+        memcpy(mm.MB, mb, 7);
+        CommBDecoderFn decode = comm_b_decoders[i];
+        // Bypass the live debug option even on an invalid identification.
+        int score = decode == decodeBDS20 ? decodeIdentification(&mm, false, false) : decode(&mm, true);
+        if (score <= 0) {
+            candidates[i] = (commb_candidate_v1_t){0};
+            continue;
+        }
+        candidates[i] = (commb_candidate_v1_t){
+            .score = score,
+            .gs = mm.gs_valid ? mm.gs.selected : NAN,
+            .track = mm.heading_valid && mm.heading_type == HEADING_GROUND_TRACK ? mm.heading : NAN,
+            .roll = mm.roll_valid ? mm.roll : NAN,
+            .track_rate = mm.track_rate_valid ? mm.track_rate : NAN,
+            .tas = mm.tas_valid ? mm.tas : NAN,
+            .ias = mm.ias_valid ? mm.ias : NAN,
+            .magnetic_heading = mm.heading_valid && mm.heading_type == HEADING_MAGNETIC ? mm.heading : NAN,
+            .mach = mm.mach_valid ? mm.mach : NAN,
+            .baro_rate = mm.baro_rate_valid ? mm.baro_rate : NAN,
+            .inertial_rate = mm.geom_rate_valid ? mm.geom_rate : NAN,
+            .nav_altitude_mcp = mm.nav.mcp_altitude_valid ? mm.nav.mcp_altitude : NAN,
+            .nav_altitude_fms = mm.nav.fms_altitude_valid ? mm.nav.fms_altitude : NAN,
+            .nav_qnh = mm.nav.qnh_valid ? mm.nav.qnh : NAN,
+            .advertised_count = mm.commb_format == COMMB_GICB_CAPS ? __builtin_popcount(getbits(mm.MB, 1, 24)) : NAN,
+            .met_source = mm.met_source_valid ? mm.met_source : NAN,
+            .wind_speed = mm.wind_valid ? mm.wind_speed : NAN,
+            .wind_direction = mm.wind_valid ? mm.wind_direction : NAN,
+            .oat = mm.oat_valid ? mm.oat : NAN,
+            .static_pressure = mm.static_pressure_valid ? mm.static_pressure : NAN,
+            .turbulence = mm.turbulence_valid ? mm.turbulence : NAN,
+            .humidity = mm.humidity_valid ? mm.humidity : NAN,
+        };
+    }
 }
 

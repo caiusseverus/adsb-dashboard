@@ -156,6 +156,16 @@ int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
                                 decode_result_t *result, velocity_result_t *velocity,
                                 details_result_t *details)
 {
+    return decode_message_with_commb_v1(msg_bytes, msg_len, signal, timestamp,
+                                        result, velocity, details, NULL);
+}
+
+int decode_message_with_commb_v1(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity,
+                                 details_result_t *details, uint64_t *word)
+{
+    if (word) *word = 0;
     if (!msg_bytes || !result) return -1;
     if (msg_len != MODES_SHORT_MSG_BYTES && msg_len != MODES_LONG_MSG_BYTES)
         return -1;
@@ -183,7 +193,7 @@ int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
         rotate_icao_filter(now.tv_sec);
 
     /* Decode */
-    int rc = decodeModesMessage(&mm);
+    int rc = decodeModesMessageWithCommB(&mm, word);
     if (rc < 0) {
         if (!velocity) return -1;
         // mode_s.c returns -1 for an ICAO filter miss, including a
@@ -327,19 +337,29 @@ int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_co
                                        decode_result_t *results, int *statuses,
                                        velocity_result_t *velocities, details_result_t *details)
 {
+    return decode_messages_batch_with_commb_v1(frames, frame_count, results, statuses,
+                                               velocities, details, NULL);
+}
+
+int decode_messages_batch_with_commb_v1(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities, details_result_t *details,
+                                        uint64_t *words)
+{
     if (!frames || !results || !statuses || frame_count < 0) return -1;
 
     int decoded_count = 0;
     for (int i = 0; i < frame_count; i++) {
         const beast_frame_t *frame = &frames[i];
-        int rc = decode_message_with_details(
+        int rc = decode_message_with_commb_v1(
             frame->payload,
             (int)frame->msg_len,
             frame->signal,
             frame->timestamp,
             &results[i],
             velocities ? &velocities[i] : NULL,
-            details ? &details[i] : NULL
+            details ? &details[i] : NULL,
+            words ? &words[i] : NULL
         );
         statuses[i] = rc;
         if (rc == 0) decoded_count++;

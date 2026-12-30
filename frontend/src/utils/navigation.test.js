@@ -6,12 +6,16 @@ const ids = (page, options) => visibleGroups(page, options).flatMap(group => gro
 
 test('every page is in one tab, and the optional ones only when they are on', () => {
   const usual = ids('live', { debug: false, localise: false })
-  assert.equal(usual.length, 15)
+  assert.equal(usual.length, 17)
+  for (const id of ['commb', 'capabilities']) {
+    assert.equal(pageFor(id, false), id)
+    assert.equal(visibleGroups(id, { debug: false }).find(group => group.active).label, 'Receiver')
+  }
   assert.equal(pageFor('messagefield', false), 'messagefield')
   assert.equal(visibleGroups('messagefield', { debug: false }).find(group => group.active).label, 'Receiver')
   assert.ok(!usual.some(isDebugPage) && !usual.includes('localise'))
   const all = ids('live', { debug: true, localise: true })
-  assert.equal(new Set(all).size, 19)
+  assert.equal(new Set(all).size, 21)
   assert.equal(visibleGroups('sky', { debug: false }).find(group => group.active).label, 'Map')
 })
 

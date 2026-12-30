@@ -193,7 +193,9 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
         order.append("visits")
 
     receiver = SimpleNamespace(drain_all=lambda: ["open visit"],
-                               get_snapshot=lambda: {"wanted": True})
+                               get_snapshot=lambda: {"wanted": True},
+                               receiver=SimpleNamespace(commb=Mock()))
+    monkeypatch.setattr(main.config, "COMMB_DIAGNOSTICS", True)
     store = Mock()
     store.write_minute.side_effect = lambda snapshot: order.append(("minute", snapshot))
     store.flush_registry_now.side_effect = lambda: order.append("registry")
@@ -221,6 +223,7 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
     monkeypatch.setattr(main.gps_watch, "watch", watch)
     store.save_gps.side_effect = lambda drops, hours: order.append(("gps", hours))
     await main._graceful_shutdown([])
+    store.commb.flush.assert_called_once_with(receiver.receiver.commb, True)
     assert watch.hours == {}
     assert order == ["pause", ("gps", [(1800, 5, 0, 0, 1860)]), "workers", ("events", True), "visits",
                      ("minute", {"wanted": True}), "receiver", "registry", ("wind", 0), ("wind", 1800),

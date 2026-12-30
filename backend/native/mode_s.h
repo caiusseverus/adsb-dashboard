@@ -32,6 +32,7 @@
 //
 int scoreModesMessage (unsigned char *msg, int validbits);
 int decodeModesMessage (struct modesMessage *mm);
+int decodeModesMessageWithCommB(struct modesMessage *mm, uint64_t *word);
 void displayModesMessage (struct modesMessage *mm);
 
 // datafield extraction helpers

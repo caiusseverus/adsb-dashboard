@@ -188,6 +188,31 @@ int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_co
                                        decode_result_t *results, int *statuses,
                                        velocity_result_t *velocities, details_result_t *details);
 
+/* Optional Comm-B v1 sidecar, one word per input, zero for rejections or other DFs.
+ * Bits 0-8 positive scores (empty, 10, 20, 30, 17, 40, 50, 60, 44), 9-17 top
+ * positive scores, 18-21 commb_format_t, 22-23 skip (1 DR, 2 UM, 3 corrected),
+ * 24-47 MB 1-24 for a BDS 1,7 winner (MSB first), 48 present. */
+int decode_message_with_commb_v1(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity,
+                                 details_result_t *details, uint64_t *word);
+int decode_messages_batch_with_commb_v1(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities, details_result_t *details,
+                                        uint64_t *words);
+
+/* Inspect only the seven MB bytes, outside live ingestion. The nine slots use
+ * the same order as the v1 diagnostic masks. Ignore non-positive scores.
+ * Missing or inapplicable fields on a positive candidate are NaN. */
+typedef struct {
+    int score;
+    float gs, track, roll, track_rate, tas, ias, magnetic_heading, mach;
+    float baro_rate, inertial_rate, nav_altitude_mcp, nav_altitude_fms, nav_qnh;
+    float advertised_count, met_source, wind_speed, wind_direction, oat;
+    float static_pressure, turbulence, humidity;
+} commb_candidate_v1_t;
+void inspect_commb_v1(const uint8_t mb[7], commb_candidate_v1_t candidates[9]);
+
 /* Stateful Beast stream parser.
  *
  * parser      : persistent parser state (zero-init once, then reuse)

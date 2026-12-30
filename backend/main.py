@@ -31,6 +31,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
+import commb_api
 import enrichment
 from beast_client import BeastClient
 from frame_queue import FrameQueue
@@ -1234,6 +1235,8 @@ async def _db_writer_cycle(last_day: str) -> str:
             notifications.reset_daily()
             last_day = today
     await _db_step("receiver_minutes", _write_receiver_minutes)
+    if config.COMMB_DIAGNOSTICS:
+        await _db_step("commb", stats_db.commb.flush, state.receiver.commb)
     await _save_locate_checks()
 
     # Periodic WAL checkpoint — keeps the WAL file small between restarts.
@@ -2039,6 +2042,9 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
     await event_recorder.shutdown()
 
+    if config.COMMB_DIAGNOSTICS:
+        await _db_step("commb", stats_db.commb.flush, state.receiver.commb, True)
+
     log.info("Shutdown: closing in-progress visits…")
     try:
         await _close_expired_visits(state.drain_all())
@@ -2433,6 +2439,7 @@ app.include_router(mlat_router)
 app.include_router(fleet_router)
 app.include_router(coverage_router)
 app.include_router(wind_router)
+app.include_router(commb_api.make_router(stats_db.commb, state.receiver.commb))
 app.include_router(gps_router)
 app.include_router(terrain_router)
 app.include_router(acas_router)

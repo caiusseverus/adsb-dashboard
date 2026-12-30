@@ -13,8 +13,11 @@ The shared library is expected at:
 
 import os
 import logging
+import math
 from pathlib import Path
 from cffi import FFI
+
+import config
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +132,22 @@ int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
 int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_count,
                                        decode_result_t *results, int *statuses,
                                        velocity_result_t *velocities, details_result_t *details);
+int decode_message_with_commb_v1(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity,
+                                 details_result_t *details, uint64_t *word);
+int decode_messages_batch_with_commb_v1(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities, details_result_t *details,
+                                        uint64_t *words);
+typedef struct {
+    int score;
+    float gs, track, roll, track_rate, tas, ias, magnetic_heading, mach;
+    float baro_rate, inertial_rate, nav_altitude_mcp, nav_altitude_fms, nav_qnh;
+    float advertised_count, met_source, wind_speed, wind_direction, oat;
+    float static_pressure, turbulence, humidity;
+} commb_candidate_v1_t;
+void inspect_commb_v1(const uint8_t mb[7], commb_candidate_v1_t candidates[9]);
 void beast_parser_init(beast_parser_t *parser);
 int  beast_parse_chunk(beast_parser_t *parser,
                        const uint8_t *chunk, uint32_t chunk_len,
@@ -174,20 +193,46 @@ _ffi.cdef(_CDEF)
 
 _lib = None   # loaded lazily on first call
 _has_beast_parser = None
+COMMB_AVAILABLE = False  # set at native library load, independent of configuration
+COMMB_INSPECT_AVAILABLE = False
 
 # Pre-allocated output buffers for CPR solvers.
 # Reused on every call — safe because the decode thread is single-threaded.
 _cpr_out_lat = _ffi.new("double *")
 _cpr_out_lon = _ffi.new("double *")
 
+def _has_commb(lib):
+    return hasattr(lib, "decode_message_with_commb_v1") and hasattr(lib, "decode_messages_batch_with_commb_v1")
+
+
 def _get_lib():
-    global _lib
+    global _lib, COMMB_AVAILABLE, COMMB_INSPECT_AVAILABLE
     if _lib is None:
         path = _find_lib()
         _lib = _ffi.dlopen(path)
         _lib.decode_init()
+        COMMB_AVAILABLE = _has_commb(_lib)
+        COMMB_INSPECT_AVAILABLE = hasattr(_lib, "inspect_commb_v1")
         log.info("decode_cffi: loaded %s", path)
     return _lib
+
+
+def inspect_commb(payload: bytes) -> list[dict]:
+    """Return positive interpretations of an MB payload without using the live decoder state."""
+    if len(payload) != 7:
+        raise ValueError("A Comm-B payload must be exactly seven bytes")
+    lib = _get_lib()
+    if not hasattr(lib, "inspect_commb_v1"):
+        raise RuntimeError("Comm-B inspection needs an updated native decoder")
+    candidates = _ffi.new("commb_candidate_v1_t[9]")
+    lib.inspect_commb_v1(payload, candidates)
+    results = []
+    for index, row in enumerate(candidates):
+        if row.score > 0:
+            fields = {key: value for key, _ in _ffi.typeof(row).fields
+                      if key != "score" and math.isfinite(value := getattr(row, key))}
+            results.append({"id": index, "score": row.score, "fields": fields})
+    return results
 
 
 def has_beast_parser() -> bool:
@@ -335,10 +380,14 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     buf    = _ffi.from_buffer(msg_bytes)
 
     args = (buf, msg_len, signal & 0xFF, timestamp & 0xFFFFFFFFFFFF, result)
-    velocity = details = None
+    velocity = details = word = None
     if hasattr(lib, "decode_message_with_details"):
         velocity, details = _ffi.new("velocity_result_t *"), _ffi.new("details_result_t *")
-        rc = lib.decode_message_with_details(*args, velocity, details)
+        if config.COMMB_DIAGNOSTICS and _has_commb(lib):
+            word = _ffi.new("uint64_t *")
+            rc = lib.decode_message_with_commb_v1(*args, velocity, details, word)
+        else:
+            rc = lib.decode_message_with_details(*args, velocity, details)
     elif hasattr(lib, "decode_message_with_velocity"):
         velocity = _ffi.new("velocity_result_t *")
         rc = lib.decode_message_with_velocity(*args, velocity)
@@ -347,7 +396,10 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     if rc != 0:
         return _REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None
 
-    return _decode_result_to_dict(result, velocity, details)
+    decoded = _decode_result_to_dict(result, velocity, details)
+    if word is not None and decoded["df"] in (20, 21):
+        decoded["commb"] = word[0]
+    return decoded
 
 
 class DecodeBatcher:
@@ -360,6 +412,7 @@ class DecodeBatcher:
         self._has_native_batch = hasattr(lib, "decode_messages_batch")
         self._has_velocity = hasattr(lib, "decode_messages_batch_with_velocity")
         self._has_details = hasattr(lib, "decode_messages_batch_with_details")
+        self._has_commb = config.COMMB_DIAGNOSTICS and _has_commb(lib)
         self._max_messages = 0
         self._ensure_capacity(max_messages)
 
@@ -373,6 +426,7 @@ class DecodeBatcher:
         self._statuses = _ffi.new("int[]", new_max)
         self._velocities = _ffi.new("velocity_result_t[]", new_max) if self._has_velocity else None
         self._details = _ffi.new("details_result_t[]", new_max) if self._has_details else None
+        self._commb = _ffi.new("uint64_t[]", new_max) if self._has_commb else None
         self._max_messages = new_max
 
     def decode_batch(self, messages: list[tuple[bytes, int, int]], *,
@@ -406,7 +460,10 @@ class DecodeBatcher:
 
         lib = _get_lib()
         args = (self._frames, len(messages), self._results, self._statuses)
-        if self._has_details:
+        commb = self._commb
+        if commb is not None:
+            lib.decode_messages_batch_with_commb_v1(*args, self._velocities, self._details, commb)
+        elif self._has_details:
             lib.decode_messages_batch_with_details(*args, self._velocities, self._details)
         elif self._has_velocity:
             lib.decode_messages_batch_with_velocity(*args, self._velocities)
@@ -423,7 +480,10 @@ class DecodeBatcher:
                 result = self._results[i]
                 # Only ADS-B and Comm-B have details; most messages are neither.
                 details = self._details[i] if self._has_details and result.df >= 17 else None
-                out.append(_decode_result_to_dict(result, velocity, details))
+                decoded = _decode_result_to_dict(result, velocity, details)
+                if commb is not None and decoded["df"] in (20, 21):
+                    decoded["commb"] = commb[i]
+                out.append(decoded)
         return out
 
 

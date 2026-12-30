@@ -441,6 +441,10 @@ static void decodeExtendedSquitter(struct modesMessage *mm);
     } while(0)
 
 int decodeModesMessage(struct modesMessage *mm) {
+    return decodeModesMessageWithCommB(mm, NULL);
+}
+
+int decodeModesMessageWithCommB(struct modesMessage *mm, uint64_t *word) {
     if (Modes.net_verbatim) {
         // Preserve the original uncorrected copy for later forwarding
         memcpy(mm->verbatim, mm->msg, MODES_LONG_MSG_BYTES);
@@ -717,7 +721,7 @@ int decodeModesMessage(struct modesMessage *mm) {
     // MB (messsage, Comm-B)
     if (mm->msgtype == 20 || mm->msgtype == 21) {
         memcpy(mm->MB, &msg[4], 7);
-        decodeCommB(mm);
+        decodeCommBWithDiagnostics(mm, word);
     }
 
     // MD (message, Comm-D)

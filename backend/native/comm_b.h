@@ -26,6 +26,7 @@
 #define COMM_B_H
 
 void decodeCommB (struct modesMessage *mm);
+void decodeCommBWithDiagnostics(struct modesMessage *mm, uint64_t *word);
 int checkAcasRaValid(unsigned char *MV, struct modesMessage *mm, int debug);
 
 #endif

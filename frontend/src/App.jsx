@@ -30,6 +30,7 @@ const ReplayMap = lazy(() => import('./pages/ReplayMap'))
 const HistoryPage        = lazy(() => import('./pages/HistoryPage'))
 const ReceiverPage       = lazy(() => import('./pages/ReceiverPage'))
 const TimingPage         = lazy(() => import('./pages/TimingPage'))
+const CommBPage          = lazy(() => import('./pages/CommBPage'))
 const MessageFieldPage   = lazy(() => import('./pages/MessageFieldPage'))
 const FleetPage          = lazy(() => import('./pages/FleetPage'))
 const CoveragePage       = lazy(() => import('./pages/CoveragePage'))
@@ -58,7 +59,7 @@ const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagef
 
 // These fill the window below the header. The others scroll under it.
 // Pages that show their own h1.
-const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'wind', 'sightings', 'events', 'receiver', 'status'])
+const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'wind', 'sightings', 'events', 'receiver', 'status', 'commb', 'capabilities'])
 const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow', 'wind', 'localise'])
 
 function openReplay(period, view = 'map') {
@@ -337,6 +338,7 @@ export default function App() {
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           watch={watch} onSettings={() => openPage('settings')} />}
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
+        {(tab === 'commb' || tab === 'capabilities') && <CommBPage key={tab} census={tab === 'capabilities'} />}
         {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage onSelectIcao={handleSelectIcao} connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}

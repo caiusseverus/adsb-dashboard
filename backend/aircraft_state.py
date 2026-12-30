@@ -1650,6 +1650,9 @@ class Aircraft:
 
     on_ground:        bool            = False  # its last ADS-B position report was a surface one
 
+    # Original local ADS-B frames for independent Comm-B comparisons only.
+    _commb_velocity: tuple | None = field(default=None, repr=False)
+    _commb_intent: tuple | None = field(default=None, repr=False)
     # The last BDS 5,0 (time, roll, track, ground speed, airspeed) and 6,0 (time, heading, Mach), for wind.py.
     _wind_ground: tuple | None = field(default=None, repr=False)
     _wind_air: tuple | None = field(default=None, repr=False)
@@ -2197,7 +2200,7 @@ class AircraftState:
         self._readsb_epoch = 0
         self._readsb_squawk_snapshot: tuple[float, int, float] | None = None
         self._readsb_squawk_epoch = 0
-        self.receiver = ReceiverMetrics()
+        self.receiver = ReceiverMetrics(_NATIVE_DECODE and getattr(_decode_cffi, "COMMB_AVAILABLE", False))
         self.receiver_runtime = None
 
         # Per-minute stats (rolling 60-minute window for chart)
@@ -3413,6 +3416,7 @@ class AircraftState:
             self._mlat_sec_counts.clear()
             self.receiver.seconds.clear()
             self.receiver.current = Second()
+            self.receiver.commb.reset(self._cur_sec)
             self._snapshot_history_cache = None
 
     def _roll_today(self) -> None:
@@ -3437,6 +3441,7 @@ class AircraftState:
             self._cur_min_df_counts.clear()
             self._cur_min_signals.clear()
             self.receiver.current = Second()
+            self.receiver.commb.reset(self._cur_sec)
         while self._cur_sec < sec:
             self._mlat_sec_counts.append((self._cur_sec, self._cur_sec_mlat_count))
             self.receiver.close_second()
@@ -3453,6 +3458,7 @@ class AircraftState:
         if minute != self._cur_min:
             if self._min_stats and self._cur_min <= self._min_stats[-1][0]:
                 # Repeated wall minutes are live-only; do not replace history.
+                self.receiver.commb.reset(self._cur_sec)
                 self._cur_min = minute
                 self._cur_min_signals.clear()
                 self._cur_min_df_counts = {}
@@ -3783,6 +3789,17 @@ class AircraftState:
         if local:
             ac.local_count += 1
             self.receiver.current.df[df] += 1
+            if df in (20, 21) and _nd is not None and self.receiver.commb.supported:
+                word = _nd.get("commb", 0)
+                pairs = self.receiver.commb.add(df, addr, word)
+                if pairs and self.receiver.commb.examples is not None:
+                    self.receiver.commb.examples.capture(now, df, pairs, word, raw, timing_ref, ac)
+            elif (df == 17 and clean and _nd is not None and timing_ref is not None
+                  and self.receiver.commb.examples is not None):
+                if _nd.get("tc19"):
+                    ac._commb_velocity = timing_ref, _nd
+                elif raw[4] >> 3 == 29:
+                    ac._commb_intent = timing_ref, _nd
             if not clean:
                 self.receiver.current.corrected += 1
             if raw_signal:

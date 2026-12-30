@@ -23,6 +23,7 @@ from uuid import uuid4
 
 import numpy as np
 
+import commb_store
 import config
 import pre_update
 import startup_phase
@@ -374,7 +375,7 @@ class BackupError(Exception):
 _STORAGE_KINDS = {
     "aircraft": ("aircraft_registry", "type_manufacturer_overrides"),
     "visits":   ("visits",),
-    "receiver": ("minute_", "receiver_", "day_", "daily_"),
+    "receiver": ("minute_", "receiver_", "day_", "daily_", "commb_"),
     "coverage": ("coverage_",),
     "events":   ("acas_events", "squawk_events", "event_track_points"),
     "radar":    ("radar_", "locate_checks"),
@@ -429,6 +430,7 @@ class StatsDB:
         self._heatmap_options_lock = threading.Lock()
         self._opening = True
         self._init_schema()
+        self.commb = commb_store.Store(self._connect)
         self._opening = False
         self._connect().set_progress_handler(None, 0)
 
@@ -486,6 +488,7 @@ class StatsDB:
             pair_place_record.ensure_schema(conn)
             wind_record.ensure_schema(conn)
             gps_record.ensure_schema(conn)
+            commb_store.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -1575,6 +1578,7 @@ class StatsDB:
             pair_place_record.prune(conn)
             wind_record.prune(conn)
             gps_record.prune(conn)
+            commb_store.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",

@@ -1,0 +1,36 @@
+.page {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.top, .controls, .date, .foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.top, .foot { justify-content: space-between; }
+.top h1 { font-size: 1.35rem; font-weight: 600; color: var(--text); }
+.date { gap: 0.25rem; }
+.date button { font-size: 1.1rem; padding: 0 0.6rem; }
+.date button:last-child { font-size: 0.8rem; }
+.date input { min-width: 0; }
+.coverage, .foot { color: var(--text-muted); font-size: 0.8rem; margin: 0.65rem 0; }
+.foot { border-top: 1px solid var(--line); margin-top: 1.25rem; padding-top: 0.75rem; }
+.foot button { color: var(--select); padding-inline: 0; }
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+  padding: 0.9rem 0;
+  border-block: 1px solid var(--line);
+  margin: 1rem 0;
+}
+.stats dt { font-size: 0.82rem; color: var(--text-muted); }
+.stats dd { font-size: clamp(1.15rem, 2vw, 1.65rem); font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+@media (max-width: 740px) {
+  .page { padding: 0.9rem 0.8rem; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

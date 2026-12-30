@@ -167,6 +167,7 @@ NOTIFY_ACAS:         bool = False
 NOTIFY_MILITARY:     bool = False
 NOTIFY_INTERESTING:  bool = False
 
+COMMB_DIAGNOSTICS: bool = _bool("COMMB_DIAGNOSTICS", True)
 DEBUG_LOG: bool = _bool("DEBUG_LOG", False)  # set true to enable verbose logging
 # Developer tools: their routes, the API docs and their panels in the UI. A server setting, not one
 # in the UI: the dashboard has no login, so anyone on the network could switch it on there.

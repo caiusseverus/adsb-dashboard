@@ -1,0 +1,35 @@
+.section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
+  font-size: 0.82rem;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar, .buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
+.toolbar { gap: 0.65rem 1.1rem; }
+.toolbar h2 { font-size: 0.95rem; margin-right: auto; }
+.section strong, .toolbar h2, .detail h3 { font-weight: 600; color: var(--text); }
+.code { display: inline-block; min-width: 2.25rem; font-weight: 600; }
+
+.detail {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.7rem 1rem;
+  background: var(--surface);
+  border-left: 3px solid var(--select);
+  color: var(--text-soft);
+}
+.detail h3 { font-size: 0.85rem; }
+.groups { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; max-width: 42rem; }
+.groups dt, .notes { color: var(--text-muted); font-size: 0.78rem; }
+.groups dd { font-size: 1rem; color: var(--text); }
+.notes { display: grid; gap: 0.4rem; max-width: 100ch; }
+.caution { color: var(--warn, var(--text)); }
+
+@media (max-width: 640px) {
+  .toolbar h2 { width: 100%; }
+  .groups { grid-template-columns: repeat(2, 1fr); }
+  .detail { padding: 0.65rem; }
+}

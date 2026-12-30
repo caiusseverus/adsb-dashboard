@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from math import ceil
 
 import config
+from commb_metrics import CommBMetrics
 from beast_clock import measurement_interval
 from signal_utils import raw_signal_to_dbfs
 
@@ -120,7 +121,8 @@ def window_metrics(seconds: list[Second]) -> dict:
 
 
 class ReceiverMetrics:
-    def __init__(self):
+    def __init__(self, commb_supported=False):
+        self.commb = CommBMetrics(commb_supported)
         self.current = Second()
         self.seconds = deque(maxlen=60)
         self.minutes = deque(maxlen=60)
@@ -134,6 +136,7 @@ class ReceiverMetrics:
 
     def close_minute(self, ts: int, elapsed: int, positions: list[tuple]):
         # A startup minute can be shorter than 60 s. Never include the prior minute.
+        self.commb.close(ts, elapsed)
         sample = window_metrics(list(self.seconds)[-elapsed:])
         pos = position_metrics(positions, ts + 60)
         total = pos["tracked"]

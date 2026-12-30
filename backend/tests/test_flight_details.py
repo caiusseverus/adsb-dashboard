@@ -149,5 +149,5 @@ def test_batch_matches_single_and_older_libraries_still_work(monkeypatch):
     monkeypatch.setattr(decoder, "_lib", SimpleNamespace(**{name: getattr(lib, name) for name in (
         "decode_message", "decode_messages_batch", "decode_message_with_velocity", "decode_messages_batch_with_velocity")}))
     older = decoder.DecodeBatcher().decode_batch(frames)
-    new = {"roll", "track_rate", "nav_qnh", "nac_p", "sil", "adsb_version", "geom_delta"}
+    new = {"roll", "track_rate", "nav_qnh", "nac_p", "sil", "adsb_version", "geom_delta", "commb"}
     assert older == [{k: v for k, v in row.items() if k not in new} for row in batch]
