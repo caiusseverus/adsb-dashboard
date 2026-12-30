@@ -39,6 +39,7 @@ The Status page lists lines that have no effect.
 | `QUEUE_PRESSURE_HIGH` | 1000 | As above, second level. |
 | `QUEUE_PRESSURE_CRITICAL` | 3000 | As above, third level. |
 | `COMMB_DIAGNOSTICS` | true | Collect local Comm-B ambiguity and register availability on the native Beast decoder. Set to false to stop collecting and keep saved summaries until expiry. |
+| `REPLY_CONFLICT_MONITOR` | false | Show [conflicting surveillance replies](reply-conflicts.md) on Receiver Now with native Beast input. Monitoring only. |
 | `DECODE_BATCH_SIZE` | 16 | Messages decoded together. |
 | `DECODE_BATCH_SIZE_MAX` | 128 | The most when messages are waiting. |
 | `DECODE_BATCH_BACKLOG_THRESHOLD` | 64 | Waiting messages at which batches grow. |

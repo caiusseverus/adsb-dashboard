@@ -201,3 +201,12 @@ async def traffic(response: Response, days: int = 1):
         raise HTTPException(422, "Invalid traffic period")
     response.headers["Cache-Control"] = "private, max-age=60"
     return await page_queries.run(_at_now, _traffic, days)
+
+
+@router.get("/reply-conflicts")
+async def reply_conflicts(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    monitor = request.app.state.aircraft_state.reply_monitor
+    if monitor is None:
+        return {"enabled": False, "running": False, "automatic_rejection": False}
+    return monitor.snapshot()

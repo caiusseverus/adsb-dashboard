@@ -2193,6 +2193,8 @@ def _plot_geometry(range_nm, age, altitude, receiver_ft):
 
 
 class AircraftState:
+    reply_monitor = None
+
     def __init__(self, aircraft_timeout: int = 60):
         self._timeout = aircraft_timeout
         self._lock = threading.Lock()
@@ -3832,6 +3834,8 @@ class AircraftState:
                 self.receiver.quality.repaired += 1
             elif _nd is not None:
                 self.receiver.quality.altitude(df, raw, _nd)
+                if self.reply_monitor is not None and df in (0, 4, 16, 20):
+                    self.reply_monitor.observe(self._total, timing_ref, raw, _nd)
             if df in (20, 21) and _nd is not None and self.receiver.commb.supported:
                 word = _nd.get("commb", 0)
                 pairs = self.receiver.commb.add(df, addr, word)

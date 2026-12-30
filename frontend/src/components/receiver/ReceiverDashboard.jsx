@@ -80,6 +80,38 @@ function Facts({ entries }) {
   return <dl className={s.facts}>{entries.filter(([, , measured = true]) => measured).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
 }
 
+function ReplyConflicts() {
+  const { data, error, retry } = useHistory('/api/history/receiver/reply-conflicts', 5000)
+  if (!data?.enabled && !error) return null
+  const counts = data?.counts ?? {}
+  const skipped = (counts.late ?? 0) + (counts.crowded ?? 0) + (counts.overflow ?? 0) + (data?.dropped ?? 0)
+  return <section className={s.quality}>
+    <h3>Conflicting replies</h3>
+    {error && <p role="alert">Could not refresh reply counts. <button onClick={retry}>Retry</button></p>}
+    {data?.enabled && <>
+      <p>Since startup · Monitoring only · No automatic rejection</p>
+      {!data.running ? <p role="alert">Monitor stopped</p>
+        : !data.updated_at ? <p>Waiting for surveillance replies</p>
+        : <p>Last update {new Date(data.updated_at * 1000).toLocaleTimeString()}</p>}
+      <dl className={s.qualityStats}>
+        <div><dt>Scored</dt><dd>{fmt(counts.scored ?? 0)}</dd></div>
+        <div><dt>Suspect</dt><dd>{fmt(counts.suspect ?? 0)}</dd></div>
+        <div><dt>Unresolved</dt><dd>{fmt(counts.unresolved ?? 0)}</dd></div>
+      </dl>
+      {(skipped > 0 || data.errors > 0) && <p role="alert">Monitor skipped {fmt(skipped)} replies · {fmt(data.errors)} errors</p>}
+      <details><summary>How replies are counted</summary>
+        <p>When nearly simultaneous copies point to different aircraft, nearby altitudes can support one copy
+          and flag the other as suspect. Each copy counts separately. Ambiguous copies remain unresolved.</p>
+        <Facts entries={[
+          ['Supported copies', fmt(counts.supported ?? 0)],
+          ['Isolated altitude outliers', fmt(counts.outlier ?? 0)],
+          ['Queued for monitoring', fmt(data.queued)],
+        ]}/>
+      </details>
+    </>}
+  </section>
+}
+
 function Health({ r, connected }) {
   const quality = useVisibleHistory('/api/history/receiver/quality')
   const stats = r.stats?.age_s > 120 ? {} : r.stats || {}
@@ -114,6 +146,7 @@ function Health({ r, connected }) {
         ['Dropped since start', fmt(r.drops_total)], ['Reconnections', fmt(r.reconnects_total)],
       ]}/>
       {Object.entries(r.rejected_reasons || {}).map(([key, count]) => <p key={key}>{key.replaceAll('_',' ')}: {fmt(count)}</p>)}
+      <ReplyConflicts/>
     </Panel>}
     <Panel title="Position quality" subtitle={r.pos_fresh_s != null && 'Positions in the last ' + fmt(r.pos_fresh_s) + ' s'}>
       <Facts entries={[

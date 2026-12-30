@@ -2326,6 +2326,11 @@ async def lifespan(app: FastAPI):
             )
 
     global _decoder_thread, _radar_thread
+    if config.REPLY_CONFLICT_MONITOR and config.INGEST_MODE != "readsb" and state.receiver.native:
+        from live_reply_monitor import LiveReplyMonitor
+        monitor = LiveReplyMonitor()
+        monitor.start()
+        state.reply_monitor = monitor
     if config.INGEST_MODE == "beast":
         # Default: decode raw Beast TCP stream in Python
         _radar_thread = _start_radar_processor()
@@ -2420,6 +2425,9 @@ async def lifespan(app: FastAPI):
     try:
         await _graceful_shutdown([*_bg_tasks, *_feeds, *_change_tasks])
     finally:
+        if state.reply_monitor is not None:
+            await asyncio.to_thread(state.reply_monitor.stop)
+            state.reply_monitor = None
         _locate_service.close()
         stop_background_logging()
 
@@ -2441,6 +2449,7 @@ app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan, **_docs_urls(config.DE
 tracks_module._track_store = track_store
 app.include_router(tracks_router)
 app.state.receiver_metrics = state.receiver
+app.state.aircraft_state = state
 app.include_router(history_router)
 aircraft_router._state = state  # type: ignore[attr-defined]
 app.include_router(aircraft_router)
