@@ -835,6 +835,55 @@ def test_none_is_held_back_when_none_can_be_spared():
     assert not held.held()
 
 
+def learnt_from(monkeypatch, change):
+    """What reaches the pulse sequences when the worker's batches are changed first."""
+    locator, taught = AircraftLocator(Aircraft(), RX), []
+    locator._held.choose = lambda sending, now: None
+    monkeypatch.setattr(locator.core.pulses, "learn", taught.extend)
+    for i, b in enumerate(batches(40)):
+        change(b)
+        locator.core.store.ingest_batch(b)
+        if i % 4 == 1:
+            locator.add_positions(positions(START + i / 2 * 1e6))
+            locator.core.learn()
+    return [(radar, code, site, round(sent, 3)) for radar, code, site, sent in taught]
+
+
+def unnamed(b, reason="period_conflict"):
+    for e in b["events"]:
+        for k in ("lat", "lon", "bearing_deg"):
+            del e[k]
+        e.update(radar_id=0, usable=False, reason=reason, method="", period_s=0)
+
+
+def twin(b, offset, at=RADARS[1]):
+    """Another radar on code 1 that turns alike, so many degrees ahead."""
+    if b.get("beams"):
+        b["beams"].append({**b["beams"][0], "radar_id": 9, "lat": at[0], "lon": at[1], "offset_deg": offset})
+
+
+def test_a_burst_the_worker_named_no_radar_for_teaches_the_one_in_whose_beam_it_was(monkeypatch):
+    named = learnt_from(monkeypatch, lambda b: None)
+    assert {row[0] for row in named} == set(RADARS)
+    assert learnt_from(monkeypatch, unnamed) == named
+    assert learnt_from(monkeypatch, lambda b: (unnamed(b), twin(b, 90.0))) == named
+
+
+def test_a_burst_two_radars_may_have_asked_for_teaches_neither(monkeypatch):
+    for offset in (0.0, 5.0):                # both in beam, and the other's close by
+        rows = learnt_from(monkeypatch, lambda b: (unnamed(b), twin(b, offset)))
+        assert {row[0] for row in rows} == {2, 3}
+
+
+def test_a_burst_in_no_beam_or_of_no_listed_radar_teaches_nothing(monkeypatch):
+    def turned(b):
+        unnamed(b)
+        for beam in b.get("beams", ()):
+            beam["offset_deg"] = 20.0
+    assert learnt_from(monkeypatch, turned) == []
+    assert learnt_from(monkeypatch, lambda b: unnamed(b, "unlisted")) == []
+
+
 def test_an_aircraft_held_back_reaches_no_radar_and_teaches_no_sequence(monkeypatch):
     locator, taught = AircraftLocator(Aircraft(), RX), []
     monkeypatch.setattr(aircraft_locator, "HOLD_ONE_IN", 2)

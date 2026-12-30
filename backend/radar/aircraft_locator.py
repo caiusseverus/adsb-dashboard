@@ -29,7 +29,8 @@ from statistics import quantiles
 from .aircraft_clusters import ReplyClusters, one_per_radar
 from .aircraft_combined import CombinedFit
 from .aircraft_pulses import PulseSequences
-from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, arrivals, beam_at, ecef, ecef_point, path_lengths, slowed
+from .aircraft_ranging import (C_KM_PER_US, PositionLog, ReplyLog, arrivals, azimuth_point, beam_at, ecef, ecef_point,
+                               path_lengths, slowed, wrap)
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
                               carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
@@ -41,6 +42,27 @@ log = logging.getLogger(__name__)
 LAG_US = 5e6
 KEEP_US = WINDOW_US + LAG_US + 5e6
 FOLLOW_US = 120e6         # an earlier place this old says nothing any more
+
+
+# The worker names no radar for a burst while two on its code turn alike: some radars never got a pulse to learn from.
+# Of an aircraft whose place is known, the beams tell which one asked: IN_BEAM_DEG from one and ALONE_DEG from the others.
+IN_BEAM_DEG, ALONE_DEG = 2.5, 7.5
+NOT_ASKED = {"unlisted", "invalid_burst", "late_or_duplicate"}  # no radar can be told for these
+
+
+def asked_by(us: float, place, on_code: list, moved: dict):
+    """The Beam of the one radar that pointed at the aircraft then, or None. on_code: the reports of each on its code."""
+    found = None
+    for reports in on_code:
+        beam = beam_at(reports, us) if us >= moved.get(reports[-1].radar_id, 0) else None
+        if beam is None:
+            continue
+        off = abs(wrap(azimuth_point(beam.lat, beam.lon, place[0], place[1]) - beam.azimuth(us)))
+        if off <= ALONE_DEG:
+            if off > IN_BEAM_DEG or found:
+                return None
+            found = beam
+    return found
 
 
 class EvidenceCleared(Exception):
@@ -92,7 +114,7 @@ class LocatorCore:
             self._newest_us = max(self._newest_us, event["centroid_us"])
             self._replies.add(event)
             self._bursts.setdefault(event["icao"], deque()).append(event)
-            if event.get("usable") and event.get("first_us"):
+            if event.get("first_us") and (event.get("usable") or not event["radar_id"] and event["reason"] not in NOT_ASKED):
                 self._unlearnt.append(event)
             if self.pair_places and event.get("first_us"):
                 self._unpaired.append(event)
@@ -168,6 +190,10 @@ class LocatorCore:
     def learn(self) -> None:
         """Teach the pulse sequences what aircraft with a known position heard, up to the time locate looks at."""
         until, replies = self._newest_us - LAG_US, []
+        moved, on_code = self.store.moved(), {}
+        for reports in self.store.beams().values():
+            if reports:
+                on_code.setdefault(reports[-1].code, []).append(reports)
         with self._lock:
             stopped, self._clock_stopped = self._clock_stopped, False
             ready = [e for e in self._unlearnt if e["centroid_us"] <= until]
@@ -175,6 +201,13 @@ class LocatorCore:
             for event in ready:
                 if event["icao"] in self.held:
                     continue
+                if not event["radar_id"]:
+                    us, asking = event["centroid_us"], on_code.get(event["code"])
+                    place = self._positions.at(event["icao"], us) if asking else None
+                    beam = asked_by(us, place, asking, moved) if place else None
+                    if beam is None:
+                        continue
+                    event = {**event, "radar_id": beam.radar_id, "lat": beam.lat, "lon": beam.lon, "period_s": beam.period_s}
                 site = event["lat"], event["lon"]
                 for us in arrivals(event):
                     place = self._positions.at(event["icao"], us)
