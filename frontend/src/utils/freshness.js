@@ -55,10 +55,10 @@ export function trafficPoints(data) {
 export const CLEAR_POINTS = 5
 
 /** What a comparison of two periods says, in one line. */
-export function changeSentence({ before, after }) {
+export function changeSentence({ before, after }, [first, second] = ['before', 'after'], when = 'after the change') {
   const [was, is] = [before, after].map(Math.round)  // so that the words fit the figures shown
-  return Math.abs(is - was) < CLEAR_POINTS ? `No clear difference in positions received: ${was}% before, ${is}% after, at the same traffic.`
-    : `${is > was ? 'More' : 'Fewer'} positions received after the change: ${is}% against ${was}%, at the same traffic.`
+  return Math.abs(is - was) < CLEAR_POINTS ? `No clear difference in positions received: ${was}% ${first}, ${is}% ${second}, at the same traffic.`
+    : `${is > was ? 'More' : 'Fewer'} positions received ${when}: ${is}% against ${was}%, at the same traffic.`
 }
 
 /** Both periods at one distance by number of aircraft. A step that only one of them has is kept empty. */
@@ -72,4 +72,35 @@ export function comparisonPoints({ step, points }, band) {
     const aircraft = first + i * step
     return { aircraft, middle: aircraft + step / 2, ...known.get(aircraft) }
   })
+}
+
+const MARGIN_S = 600  // left out around a change
+
+/** A period as kept in the address, "start-end" in seconds. No start: from the oldest record; no end: until now. */
+export function periodRange(text) {
+  const [, start, end] = /^(\d{0,10})-(\d{0,10})$/.exec(text ?? '') ?? []
+  return start == null || (!start && !end) ? null : { start: Number(start), end: Number(end) }
+}
+
+/** The times between changes, newest first: in each the receiver stayed as it was. Notes made together are one change. */
+export function stretches(notes) {
+  const changes = []
+  for (const { ts, label } of [...notes].sort((a, b) => a.ts - b.ts)) {
+    const last = changes.at(-1)
+    if (last && ts - last.end <= 2 * MARGIN_S) Object.assign(last, { end: ts, label: last.label + ', ' + label })
+    else changes.push({ start: ts, end: ts, label })
+  }
+  if (!changes.length) return []
+  return [{ value: '-' + (changes[0].start - MARGIN_S), label: `Before “${changes[0].label}”` },
+    ...changes.map((c, i) => ({ value: c.end + MARGIN_S + '-' + (changes[i + 1] ? changes[i + 1].start - MARGIN_S : ''),
+      label: `“${c.label}”` + (changes[i + 1] ? '' : ', until now') }))].reverse()
+}
+
+/** Why two periods cannot be compared, or null. */
+export function periodsProblem(first, second, now, oldest) {
+  const [a, b] = [first, second].map(p => ({ start: p.start, end: p.end || now }))
+  if (a.end <= a.start || b.end <= b.start) return 'A period must end after it starts.'
+  if (a.end <= oldest || b.end <= oldest) return 'Choose periods in the last 30 days.'
+  if (a.start < b.end && b.start < a.end) return 'The periods overlap. Choose two that do not.'
+  return null
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints, changeSentence, comparisonPoints } from './freshness.js'
+import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints, changeSentence, comparisonPoints, periodRange, periodsProblem, stretches } from './freshness.js'
 
 const adsb = { n: [100, 10, 0, 40, 50], complete: [90, 5, 0, 20, 0], values: { position: { fresh: [95, 5, 0, 30, 0], age_s: 1.2 } } }
 
@@ -53,4 +53,28 @@ test('both periods are drawn where both have a figure', () => {
   const points = [[0, 90, null], [20, 80, 70], [60, 50, 40]].map(([aircraft, a, b]) => ({ aircraft, before: [a], after: [b] }))
   assert.deepEqual(comparisonPoints({ step: 20, points }, 0).map(p => [p.middle, p.before, p.after]), [[30, 80, 70], [50, undefined, undefined], [70, 50, 40]])
   assert.deepEqual(comparisonPoints({ step: 20, points: [] }, 0), [])
+})
+
+test('the times between changes can be chosen', () => {
+  const notes = [{ ts: 50000, label: 'Gain 16' }, { ts: 10000, label: 'Filter' }, { ts: 50900, label: 'New cable' }, { ts: 90000, label: 'Gain 18' }]
+  assert.deepEqual(stretches(notes), [
+    { value: '90600-', label: '“Gain 18”, until now' }, { value: '51500-89400', label: '“Gain 16, New cable”' },
+    { value: '10600-49400', label: '“Filter”' }, { value: '-9400', label: 'Before “Filter”' }])
+  assert.deepEqual(stretches([]), [])
+})
+
+test('periods in the address, and those that cannot be compared', () => {
+  assert.deepEqual([periodRange('5-9'), periodRange('5-'), periodRange('-9')], [{ start: 5, end: 9 }, { start: 5, end: 0 }, { start: 0, end: 9 }])
+  assert.deepEqual([periodRange('-'), periodRange('a-9'), periodRange(null)], [null, null, null])
+  const problem = (a, b) => periodsProblem(periodRange(a), periodRange(b), 100, 10)
+  assert.equal(problem('20-40', '40-'), null)
+  assert.equal(problem('60-', '-40'), null)
+  assert.match(problem('20-20', '40-'), /end after/)
+  assert.match(problem('20-50', '40-'), /overlap/)
+  assert.match(problem('1-9', '40-'), /30 days/)
+})
+
+test('two periods are named first and second', () => {
+  assert.equal(changeSentence({ before: 40, after: 50 }, ['first', 'second'], 'in the second period'), 'More positions received in the second period: 50% against 40%, at the same traffic.')
+  assert.match(changeSentence({ before: 40, after: 41 }, ['in the first period', 'in the second']), /40% in the first period, 41% in the second,/)
 })

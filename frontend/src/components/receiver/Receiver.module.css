@@ -25,6 +25,8 @@
 .controls { min-width: 0; max-width: 100%; }
 .controls select { min-width: 0; }
 /* A long name in a choice must not widen the page: Safari counts the part that does not fit. */
+.period { margin: 8px 0; }
+.period strong { width: 4em; color: var(--text); }
 .long { min-width: 0; max-width: 100%; overflow: clip; overflow-clip-margin: 4px; }
 .right { margin-left: auto; }
 .healthy { color: #5fdbc0; }
