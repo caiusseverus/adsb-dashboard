@@ -58,7 +58,7 @@ const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagef
 // These fill the window below the header. The others scroll under it.
 // Pages that show their own h1.
 const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'wind', 'sightings', 'events', 'receiver', 'status'])
-const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow', 'wind'])
+const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow', 'wind', 'localise'])
 
 function openReplay(period, view = 'map') {
   const { start, duration } = period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 }

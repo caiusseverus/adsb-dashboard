@@ -1,235 +1,67 @@
-.main {
+.page {
+  display: flex;
   flex: 1;
-  width: 100%;
-  max-width: 1700px;
-  margin: 0 auto;
-  padding: 1.25rem 1.5rem;
+  flex-direction: column;
+  min-height: 0;
   color: var(--text-soft);
   font-size: 0.875rem;
 }
 
-.main p {
-  margin: 0;
-  line-height: 1.5;
-}
+.page strong { color: var(--text); }
 
-.main strong {
-  color: var(--text);
-}
-
-.main button:hover:enabled,
-.main button:focus-visible {
-  border-color: #388bfd;
-}
-
-.main button:disabled {
-  color: var(--text-muted);
-  cursor: default;
-}
-
-.bar {
+.toolbar {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.85rem;
-}
-
-.bar p {
-  margin-right: auto;
-}
-
-.views {
-  display: flex;
-}
-
-.views button:first-child { border-radius: calc(4px * var(--round)) 0 0 calc(4px * var(--round)); }
-
-.views button:last-child {
-  margin-left: -1px;
-  border-radius: 0 calc(4px * var(--round)) calc(4px * var(--round)) 0;
-}
-
-.main .notice {
-  margin-bottom: 0.85rem;
-  padding: 0.6rem 0.9rem;
-  border-left: 3px solid #d29922;
+  gap: 0.45rem 1rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
 
-.work {
-  display: grid;
-  grid-template-columns: minmax(28rem, 2fr) minmax(0, 3fr);
-  gap: 1.25rem;
-  align-items: start;
+.views, .options { display: flex; }
+.options { gap: 0.45rem; margin-left: auto; }
+.views button:first-child { border-radius: calc(6px * var(--round)) 0 0 calc(6px * var(--round)); }
+.views button:last-child {
+  margin-left: -1px;
+  border-radius: 0 calc(6px * var(--round)) calc(6px * var(--round)) 0;
 }
 
-/* The list */
-.list {
-  max-height: max(32rem, calc(100vh - 12rem));
-  overflow: auto;
+.notice {
+  padding: 0.6rem 1rem;
+  border-left: 3px solid var(--warn);
+  background: var(--warn-tint);
 }
 
-.list table,
-.evidence {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
+/* The map, and the panel over its left side */
+.mapArea {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
 
-.list th,
-.list td,
-.evidence th,
-.evidence td {
-  padding: 0.4rem 0.6rem;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: top;
-  font-weight: 400;
-}
-
-.list thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bg);
-  color: var(--text-muted);
-}
-
-.list td:nth-child(n + 3),
-.list thead th:nth-child(n + 3) {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.list thead th:nth-child(2) {
-  width: 36%;
-}
-
-.list small {
-  display: block;
-  white-space: normal;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-}
-
-.list th button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text);
-  font-weight: 600;
-}
-
-.list th button:hover:enabled,
-.list th button:focus-visible {
-  color: var(--accent);
-  text-decoration: underline;
-}
-
-.list .selected > * {
-  background: var(--select-tint);
-}
-.list .selected > :first-child { box-shadow: inset 4px 0 var(--select); }
-
-.good,
-.rough {
-  white-space: nowrap;
-}
-
-.good::before,
-.rough::before {
-  content: '';
-  display: inline-block;
-  width: 0.55rem;
-  height: 0.55rem;
-  margin-right: 0.4rem;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-}
-
-.good {
-  color: var(--good);
-}
-
-.good::before {
-  background: currentColor;
-}
-
-.rough {
-  color: var(--warn);
-}
-
-.list .group {
-  padding-block: 0.6rem;
-}
-
-.list .group button {
-  color: var(--text-muted);
-  font-weight: 400;
-}
-
-.list .group button::before {
-  content: '▸';
-  display: inline-block;
-  width: 1.1rem;
-}
-
-.list .group button[aria-expanded='true']::before {
-  content: '▾';
-}
-
-.list .empty {
-  padding: 1.5rem 0.6rem;
-  text-align: left;
-  white-space: normal;
-}
-
-/* The map and what is behind the chosen aircraft */
-.side {
+.mapWrap {
+  flex: 1;
   min-width: 0;
+  isolation: isolate; /* keeps Leaflet's layers below the panel and the page header */
 }
 
 .map {
-  isolation: isolate; /* keeps Leaflet's layers below the page header */
-  height: clamp(320px, 56vh, 720px);
-  border: 1px solid var(--border);
+  height: 100%;
   background: var(--inset);
-  border-radius: calc(8px * var(--round));
 }
 
-.mapBox {
-  scroll-margin-top: 0.5rem;
-}
-
-.controls,
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 1.1rem;
-}
-
-.controls {
-  margin-bottom: 0.5rem;
-}
-
-.controls button {
-  margin-left: auto;
-}
-
-.legend {
-  margin: 0.5rem 0 0;
-  padding: 0;
+.map :global(.leaflet-control-attribution) {
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
   color: var(--text-muted);
-  font-size: 0.78rem;
-  list-style: none;
 }
+.map :global(.leaflet-control-attribution a) { color: var(--accent); }
 
-.legend li {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
+.pointed {
+  border-radius: 50%;
+  outline: 2px solid var(--select);
 }
 
 .mapLabel,
@@ -244,36 +76,109 @@
 }
 
 .mapLabel::before,
-.radarLabel::before {
-  display: none;
+.radarLabel::before { display: none; }
+
+.panel {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  width: 23.5rem;
+  max-height: calc(100% - 1.5rem);
+  overflow-y: auto;
+  border: 1px solid var(--border-control);
+  border-radius: calc(8px * var(--round));
+  background: var(--surface);
 }
 
-.main .hint {
-  margin-top: 0.75rem;
+.panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panel .row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  column-gap: 0.6rem;
+  align-items: center;
+  width: 100%;
+  padding: 0.4rem 0.8rem;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
   color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
 }
 
-.detail {
-  margin-top: 0.85rem;
+.panel .row:hover,
+.panel .row:focus-visible { background: var(--hover); }
+.panel .row:focus-visible { outline: 2px solid var(--select); outline-offset: -2px; }
+
+.row strong {
+  margin-right: 0.3rem;
+  font-size: 0.9rem;
 }
+
+.row span:nth-of-type(n + 2) { white-space: nowrap; }
+.row .second { grid-column: 2 / -1; }
+.row .second:nth-of-type(n) { color: var(--text-soft); white-space: normal; }
+
+.good { color: var(--good); }
+.rough { color: var(--warn); }
+
+.panel .group {
+  width: 100%;
+  padding: 0.55rem 0.8rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.panel .group:hover { color: var(--text); }
+.group::before { content: '▸'; display: inline-block; width: 1.3rem; }
+.group[aria-expanded='true']::before { content: '▾'; }
+.group + ul { border-top: 1px solid var(--border); }
+
+.empty { padding: 0.8rem; border-bottom: 1px solid var(--border); }
+.empty:last-child { border-bottom: 0; }
+
+/* One aircraft */
+.detail { padding: 0.7rem 0.8rem; }
+.back::before { content: '‹'; margin-right: 0.45rem; }
 
 .detail header {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  margin-top: 0.8rem;
+  color: var(--text-muted);
 }
 
 .detail h2 {
-  margin: 0 auto 0 0;
   color: var(--text);
-  font-size: 1.05rem;
+  font-size: 1.2rem;
+}
+
+.quality { margin-top: 0.2rem; color: var(--text); }
+.reason { margin-top: 0.3rem; color: var(--warn); }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.8rem;
 }
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
-  gap: 0.5rem 1.25rem;
-  margin: 0.75rem 0;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem 1rem;
+  margin: 0.9rem 0;
 }
 
 .facts dt {
@@ -281,14 +186,14 @@
   font-size: 0.78rem;
 }
 
-.facts dd,
-.checkGrade dd {
-  margin: 0;
-}
+.how { padding-top: 0.6rem; border-top: 1px solid var(--border); }
+.how p { margin-top: 0.5rem; }
 
-.main .reason {
-  margin-bottom: 0.6rem;
-  color: var(--warn);
+.evidence {
+  width: 100%;
+  margin-top: 0.5rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
 }
 
 .evidence caption {
@@ -297,92 +202,84 @@
   text-align: left;
 }
 
-.evidence thead th {
-  color: var(--text-muted);
+.evidence th,
+.evidence td {
+  padding: 0.35rem 0.5rem 0.35rem 0;
+  border-bottom: 1px solid var(--border);
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
 }
 
-.evidence tbody th {
-  color: var(--text);
-}
+.evidence thead th { color: var(--text-muted); }
+.evidence tbody th { color: var(--text); }
+.off { color: var(--text-muted); }
 
-.evidence i {
-  display: inline-block;
-  width: 1rem;
-  height: 2px;
-  margin-right: 0.4rem;
-  vertical-align: middle;
-}
-
-.off {
-  color: var(--text-muted);
-}
-
-/* How far off places are where the position is known */
-.check {
+.legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem 2.5rem;
-  align-items: baseline;
-  margin-top: 1.25rem;
-  padding-top: 0.85rem;
+  flex-shrink: 0;
+  gap: 0.25rem 1.1rem;
+  padding: 0.4rem 1rem;
   border-top: 1px solid var(--border);
-}
-
-.check p {
-  max-width: 62ch;
-}
-
-.check dl {
-  display: grid;
-  gap: 0.25rem;
-  margin: 0;
-}
-
-.checkGrade {
-  display: flex;
-  gap: 0.75rem;
-}
-
-.checkGrade dt {
-  width: 3.5rem;
+  background: var(--surface);
   color: var(--text-muted);
+  font-size: 0.78rem;
+  list-style: none;
 }
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* The accuracy view scrolls by itself: the page has the height of the window. */
+.accuracy {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 1.25rem max(1.5rem, calc((100% - 1700px) / 2));
+  overflow-y: auto;
+  color: var(--text-soft);
+  font-size: 0.875rem;
+}
+
+.recent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 1.25rem;
+  margin-bottom: 1.5rem;
+}
+
+.check { margin-bottom: 1rem; }
+.check dl { margin-top: 0.25rem; }
+.checkGrade { display: flex; gap: 0.75rem; }
+.checkGrade dt { width: 3.5rem; color: var(--text-muted); }
+.hint { max-width: 70ch; color: var(--text-muted); }
+.checks { margin-top: 0; }
+.checks button { min-height: 0; padding: 0; }
 
 @media (max-width: 1000px) {
-  .main {
-    padding: 0.85rem;
-  }
-
-  .bar {
-    flex-wrap: wrap;
-  }
-
-  .work {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* Map, details, list: the details of an aircraft picked on the map must not end up below a long list. */
-  .side { display: contents; }
-  .side > * { order: -1; }
-  .detail { margin-top: 0; }
-
-  .list {
-    max-height: none;
-  }
-
-  .list thead th:nth-child(n + 3) {
-    white-space: normal;
-  }
-
-  .list th,
-  .list td {
-    padding: 0.4rem 0.35rem;
-  }
+  .recent { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* A phone has no room for the altitude, which the details give. */
-@media (max-width: 600px) {
-  .list th, .list td { padding-inline: 0.35rem; }
-  .list .altitude { display: none; }
-  .list td:nth-child(n + 3) { white-space: normal; }
+/* No room beside the map: the panel goes below it, and both stay in sight. */
+@media (max-width: 760px) {
+  .toolbar { gap: 0.4rem 0.6rem; padding: 0.4rem 0.6rem; }
+  .toolbar p { order: 1; width: 100%; }
+  .toolbar button { padding-inline: 0.55rem; }
+  .about { display: none; }
+  .mapArea { flex-direction: column; }
+  .panel {
+    position: static;
+    flex-shrink: 0;
+    width: auto;
+    max-height: 48%;
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+  .legend { gap: 0.1rem 0.7rem; padding: 0.25rem 0.6rem; }
+  .accuracy { padding: 0.85rem; }
 }

@@ -1,18 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSources, describeUnplaced, describeWait, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSources, describeUnplaced, describeWait, describeWithin, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
   formatShare, headingDeg, labelSides, lastCompared, measuredAge, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
 } from './localise.js'
 
 const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
 
-test('placed aircraft come first, best first, then the most heard', () => {
-  const rows = [row('C', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2)]
-  assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'A', 'B', 'D', 'C'])
-  assert.deepEqual(countGrades(rows), { located: 3, projected: 0, unplaced: 2, idle: 0, senders: 0 })
-  rows[2].place.basis = 'carried'
-  assert.deepEqual(countGrades(rows), { located: 2, projected: 1, unplaced: 2, idle: 0, senders: 0 })
+test('aircraft are listed by how they are located, then by name, whatever their error', () => {
+  const rows = [row('C10', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2), row('C9', 'none', null)]
+  assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['A', 'E', 'B', 'C9', 'C10', 'D'])
+  assert.deepEqual(countGrades(rows), { located: 3, projected: 0, unplaced: 3 })
+  rows[3].place.basis = 'carried'
+  rows[5].reason = 'adsb_lost'
+  rows[0].reason = 'not_answering'
+  rows[4].callsign = 'ZZ1'
+  assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'B', 'A', 'D', 'C10', 'C9'])
+  assert.deepEqual(countGrades(rows), { located: 2, projected: 1, unplaced: 3 })
+})
+
+test('the estimated error reads as a sentence', () => {
+  assert.equal(describeWithin(0.04), 'within about 100 m')
+  assert.equal(describeWithin(0.44), 'within about 400 m')
+  assert.equal(describeWithin(3.26), 'within about 1.8 nm')
 })
 
 test('states say what to do', () => {
@@ -137,15 +147,13 @@ test('evidence is one row per radar with its latest measurements', () => {
 
 test('an aircraft that no radar questions counts apart from those that could not be placed', () => {
   const rows = [{ grade: 'none', reason: 'not_answering' }, { grade: 'none', reason: 'waiting_turn' }, { grade: 'none', reason: 'one_radar' }]
-  assert.deepEqual(countGrades(rows), { located: 0, projected: 0, unplaced: 2, idle: 1, senders: 0 })
+  assert.deepEqual(countGrades(rows), { located: 0, projected: 0, unplaced: 3 })
   assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 3 }), 'Replies heard, none usable yet')
   assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 0 }), 'No radar replies')
 })
 
 test('an aircraft that sends ADS-B says that it is only located when chosen', () => {
   const lost = { grade: 'none', reason: 'adsb_lost', why: 'stale_adsb' }
-  assert.equal(countGrades([lost, { grade: 'none', reason: 'adsb_unconfirmed' }]).senders, 2)
-  assert.equal(countGrades([lost]).unplaced, 0)
   assert.equal(describeUnplaced(lost), 'Sends ADS-B, no position now')
   assert.equal(describeWait(lost), 'Located only while selected or watched')
   assert.equal(describeWait({ reason: 'one_radar', why: 'mlat' }), 'No ADS-B position; MLAT available')

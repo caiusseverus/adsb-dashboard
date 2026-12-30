@@ -66,6 +66,9 @@ export function formatError(km) {
   return km < 0.95 ? `${Math.round(km * 10) * 100} m` : `${kmToNm(km).toFixed(1)} nm`
 }
 
+// The estimated error in words. About nine in ten places are within it.
+export const describeWithin = km => `within about ${formatError(Math.max(km, 0.1))}`
+
 // A measured error bears a finer figure than an expected one.
 export function formatKnown(km) {
   if (km == null) return '—'
@@ -176,12 +179,14 @@ export function describeFigures(figures) {
   return parts.join(', ')
 }
 
-// Placed aircraft first, best first; then those being tried, most heard first.
+export const nameOf = row => row.callsign || row.icao
+
+// Those just measured first, the good before the rough, then those only carried on, then the rest. By name within
+// each, so that a row stays where it is while the figures change.
 export function sortAircraft(rows) {
-  const rank = row => RANK[row.grade] ?? 2
+  const rank = row => isPlaced(row) ? (row.place.basis === 'carried' ? 2 : RANK[row.grade]) : isSender(row) ? 5 : isIdle(row) ? 4 : 3
   return [...rows].sort((a, b) => rank(a) - rank(b)
-    || (rank(a) < 2 ? a.place.error_km - b.place.error_km : b.bursts - a.bursts)
-    || a.icao.localeCompare(b.icao))
+    || nameOf(a).localeCompare(nameOf(b), 'en', { numeric: true }) || a.icao.localeCompare(b.icao))
 }
 
 export const isPlaced = row => row.grade in RANK
@@ -194,8 +199,7 @@ export const isIdle = row => row.reason === 'not_answering'
 export function countGrades(rows) {
   const placed = rows.filter(isPlaced)
   const projected = placed.filter(row => row.place.basis === 'carried').length
-  const idle = rows.filter(isIdle).length, senders = rows.filter(isSender).length
-  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle - senders, idle, senders }
+  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length }
 }
 
 const SIDES = ['right', 'left', 'top', 'bottom']
