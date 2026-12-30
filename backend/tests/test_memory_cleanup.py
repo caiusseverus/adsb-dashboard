@@ -1,4 +1,5 @@
 import asyncio
+import logging
 
 import pytest
 
@@ -40,3 +41,8 @@ def test_the_full_clean_up_is_held_off_and_made_hourly_where_python_allows_it(mo
     else:
         asyncio.run(memory_cleanup.hourly())
     assert (waits, collector.full) == (([3600] * 3, 2) if settable else ([], 0))
+
+
+def test_the_log_shows_each_one():
+    import main  # noqa: F401  which says what is logged
+    assert memory_cleanup.log.isEnabledFor(logging.INFO)

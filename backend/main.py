@@ -114,6 +114,7 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG if config.DEBUG_LOG else logging.INFO)
 logging.getLogger("radar_core.build").setLevel(logging.INFO)  # why a start takes a minute
+logging.getLogger("memory_cleanup").setLevel(logging.INFO)    # once an hour, everything waits
 if not config.DEBUG_LOG:
     logging.getLogger("beast_client").setLevel(logging.INFO)  # a stream that was gone is back
     # The web server's own lines for each request and each page that connects.
