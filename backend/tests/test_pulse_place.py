@@ -116,7 +116,14 @@ def test_blocks_give_a_place_with_its_error(four):
     ({"from_listed_km": 30.0}, "far")])
 def test_weak_or_doubtful_ones_are_refused(four, changes, reason):
     assert places([{**b, **changes} for b in four])[0][1]["refused"] == reason
-    assert places(four[:3])[0][1]["refused"] == "too_little"
+    assert places([{**b, **changes} for b in four[:2]])[0][1]["refused"] == reason
+
+
+def test_two_good_blocks_are_enough_and_one_is_not(four):
+    answer = places(four[:2])[0][1]
+    assert answer["blocks"] == 2 and off_km(SITE, (answer["lat"], answer["lon"])) < answer["error_km"] < 0.3
+    assert places(four[:1])[0][1]["refused"] == "too_little"
+    assert places([{**b, "length_s": 1600} for b in four[:2]])[0][1]["refused"] == "too_little"
 
 
 def test_few_aircraft_will_do_if_they_tell_enough():

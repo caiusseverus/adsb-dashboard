@@ -45,11 +45,11 @@ ROUNDS, WEIGH, NEAR_KM, LOST_KM = 4, 14, 0.05, 40.0
 LEAST_LEFT_US = 0.3
 
 # Putting blocks together. All were set on recordings of two stations and held on others (24 and 25 Dec 2026).
-BLOCKS, TOGETHER_S = 4, 6900
+BLOCKS, TOGETHER_S = 2, 3400             # two do: 40 radars of other stations placed so were within 0.14 km (30 Dec 2026)
 WINDOWS_IN_STEP, AIRCRAFT, DIRECTIONS_DEG = 0.9, 20, 40
 WEAK_KM, HALVES_KM = 0.15, 0.40          # of a block: how well it tells its worst direction; its halves apart
 AGREE_KM, FAR_KM, TURN_OFF = 1.0, 25.0, 0.005
-NEWEST_OFF = 2.0                         # stated errors the newest BLOCKS may be off all together, or the radar moved
+NEWEST, NEWEST_OFF = 4, 2.0              # the newest blocks may be off all together by so many stated errors, or the radar moved
 FLOOR_KM, TIMES = 0.10, 2.0              # of the stated error: what stays however steady, and times the scatter
 STEADY_KM, RADARS = 0.15, 3              # radars that tell of the receiver, and how many it takes
 RECEIVER_KM, RECEIVER_UNKNOWN_KM = 0.03, 0.20
@@ -361,7 +361,7 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         error = math.sqrt(FLOOR_KM ** 2 + (TIMES * scatter) ** 2 + by_receiver ** 2
                           + np.median([_halves_km(e) for e in equations]) ** 2)
         counts = {"blocks": len(equations), "of": len(radars[radar_id])}
-        if np.hypot(*(np.median(at[-BLOCKS:], 0) - place)) > NEWEST_OFF * error:
+        if np.hypot(*(np.median(at[-NEWEST:], 0) - place)) > NEWEST_OFF * error:
             answers[radar_id] = {"refused": "moved", **counts}
             continue
         lat, lon = moved(centre, *place)
