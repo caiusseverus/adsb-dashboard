@@ -1238,7 +1238,7 @@ async def _db_writer_cycle(last_day: str) -> str:
             notifications.reset_daily()
             last_day = today
     await _db_step("receiver_minutes", _write_receiver_minutes)
-    await _db_step("freshness", freshness.sampler.save, stats_db.write_freshness)
+    await _save_freshness()
     if config.COMMB_DIAGNOSTICS:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb)
     await _db_step("mlat_delays", mlat_delays.save, stats_db.save_mlat_delays)
@@ -1793,6 +1793,11 @@ async def _save_wind() -> None:
         unsaved.popleft()
 
 
+async def _save_freshness() -> None:
+    if config.INGEST_MODE != "readsb":  # of its aircraft only the places are timed: none would ever be complete
+        await _db_step("freshness", freshness.sampler.save, stats_db.write_freshness)
+
+
 async def _freshness_loop() -> None:
     """See every few seconds how old each aircraft's values are (freshness.py)."""
     while True:
@@ -2063,7 +2068,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb, True)
 
     freshness.sampler.close()
-    await _db_step("freshness", freshness.sampler.save, stats_db.write_freshness)
+    await _save_freshness()
 
     log.info("Shutdown: closing in-progress visits…")
     try:

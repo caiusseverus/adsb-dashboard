@@ -282,3 +282,19 @@ async def test_the_answers_can_be_sent(db, monkeypatch):
     status, history = await get("/history", b"hours=1")
     assert status == 200 and len(history["points"]) == 60
     assert (await get("/history", b"hours=5"))[0] == 422
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_saved_when_only_places_are_timed(db, monkeypatch):
+    import main
+
+    sampler = Sampler()
+    monkeypatch.setattr(freshness, "sampler", sampler)
+    monkeypatch.setattr(main, "stats_db", db)
+    sampler.add([(True, 12.0, everything())], NOW, 0.0)
+    sampler.close()
+    for mode, rows in (("readsb", 0), ("beast", 1)):
+        monkeypatch.setattr(config, "INGEST_MODE", mode)
+        await main._save_freshness()
+        with db._connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM freshness_minutes").fetchone()[0] == rows

@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { percent, qualityPoint } from '../../utils/receiverQuality'
 import { useVisibleHistory } from './Quality'
+import { MIN_SAMPLES, bandLabels, freshnessPoint, percentTicks } from '../../utils/freshness'
 import { ResponsiveContainer, ComposedChart, Bar, Line, ReferenceLine, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
 import { Guard, Panel, Days, useHistory, palette, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
@@ -27,6 +28,10 @@ const groups = {
     ['100 ft share · %', ['gillham', 'Gillham']],
     ['Classified reports', ['reports', 'Reports']],
   ],
+  completeness: [
+    ['Complete data · %', ['complete', 'All aircraft with ADS-B']],
+    ['Complete data by distance · %', ...bandLabels([50, 100, 150]).map((band, i) => ['band' + i, band])],
+  ],
   range: [
     ['Range (95%) · nm', ['range', 'Range']],
     ['Messages/s per aircraft', ['per_aircraft', 'Rate']],
@@ -40,7 +45,7 @@ const groups = {
 // ADS-B and MLAT keep the colours they have everywhere else.
 const SOURCE = { fresh_adsb: ADSB, fresh_mlat: MLAT, adsb_pct: ADSB, mlat_pct: MLAT, no_pos_pct: '#566475' }
 
-const groupNames = { traffic: 'Traffic', rf: 'Signal', metadata: 'Signal metadata', encoding: 'Altitude encoding', range: 'Range', decoder: 'Rejected and dropped' }
+const groupNames = { traffic: 'Traffic', rf: 'Signal', metadata: 'Signal metadata', encoding: 'Altitude encoding', completeness: 'Complete data', range: 'Range', decoder: 'Rejected and dropped' }
 const recorded = (points, series) => points.some(p => series.some(([key]) => p[key] != null))
 
 // The axis has no room for the year: "23 Dec 14:05".
@@ -70,12 +75,15 @@ export function Timeline({ readsb }) {
   const [hours, setHours] = useUrlState('timeline-hours', 24, [1, 6, 24, 168, 720])
   const [chosen, setMode] = useUrlState('timeline', 'traffic', Object.keys(groups))
   const quality = chosen === 'metadata' || chosen === 'encoding'
-  const resource = useVisibleHistory('/api/history/receiver/timeline?hours=' + hours + (quality ? '&quality=true' : ''))
+  const complete = chosen === 'completeness'
+  const annotated = quality || complete
+  const resource = useVisibleHistory('/api/history/receiver/' + (complete ? 'freshness/history' : 'timeline') + '?hours=' + hours
+    + (quality ? '&quality=true' : ''))
   const raw = resource.data?.points ?? []
-  const points = quality ? raw.map(qualityPoint) : raw
-  const coverage = chosen === 'encoding' ? 'alt_minutes' : quality ? 'signal_minutes' : 'n'
+  const points = quality ? raw.map(qualityPoint) : complete ? raw.map(freshnessPoint) : raw
+  const coverage = chosen === 'encoding' ? 'alt_minutes' : quality ? 'signal_minutes' : complete ? 'minutes' : 'n'
   const minutes = points.reduce((sum, p) => sum + (p[coverage] || 0), 0)
-  const changes = quality ? points.filter(p => p.events?.length) : []
+  const changes = annotated ? points.filter(p => p.events?.length) : []
   // With readsb some charts can never fill: offer only those with something in them.
   const chartsOf = key => groups[key].filter(([, ...series]) => key === 'metadata' || key === 'encoding' || !readsb || recorded(points, series))
   const modes = Object.keys(groups).filter(key => key === 'traffic' || key === 'metadata' || key === 'encoding' || chartsOf(key).length)
@@ -92,6 +100,8 @@ export function Timeline({ readsb }) {
       </select></>}>
     {chosen === 'metadata' && <p>Byte 0 and 255 use measured bytes. Missing uses all local inputs. Levels exclude minutes with no measured bytes.</p>}
     {chosen === 'encoding' && <p>100 ft reports as a share of all classified barometric reports. Gaps indicate no classified reports or unavailable data.</p>}
+    {complete && <p>Airborne aircraft whose position, altitude, ground speed and track were all heard within 15 seconds.
+      Gaps by distance have fewer than {MIN_SAMPLES} checks.</p>}
     <div className={s.chartPair}>
       {!charts.length && <p className={s.empty}>No data for this period</p>}
       {charts.map(([title, ...series]) => <div key={title}>
@@ -101,14 +111,15 @@ export function Timeline({ readsb }) {
             <ComposedChart syncId="rx-time" data={points} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
               <CartesianGrid stroke={LINE} vertical={false} />
               <XAxis dataKey="ts" tick={TICK} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
-              <YAxis tick={TICK} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
+              <YAxis tick={TICK} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : complete ? ['dataMin', 100] : [0, 'auto']}
+                ticks={complete ? percentTicks(points.flatMap(p => series.map(([key]) => p[key]))) : undefined}/>
               {changes.map(p => <ReferenceLine key={p.ts} x={p.ts} stroke={palette[2]} strokeDasharray="4 3" />)}
               {quality ? <Tooltip filterNull={false} content={<QualityTip encoding={mode === 'encoding'}/>} />
-                : <Tooltip contentStyle={TOOLTIP} labelFormatter={fmtDateTime} />}
+                : <Tooltip contentStyle={TOOLTIP} labelFormatter={fmtDateTime} formatter={complete ? v => fmt(v, 1, '%') : undefined} />}
               <Legend wrapperStyle={{fontSize: 11}}/>
               {series[0][0] === 'reports' ? <Bar dataKey="reports" name="Reports" fill={palette[1]} isAnimationActive={false}/> :
-                series.filter(one => quality || !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
-                strokeWidth={1.7} dot={quality || points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
+                series.filter(one => annotated || !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
+                strokeWidth={1.7} dot={annotated || points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
             </ComposedChart>
           </ResponsiveContainer> : <p className={s.empty}>No data for this period</p>}
       </div>)}

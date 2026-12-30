@@ -26,6 +26,25 @@ The summary compares live values against daily means for the same UTC hour on th
 
 **Directional change** compares today's local P95 with the median of prior daily P95 values in 10° sectors and 5 nm range bins. Each comparison requires 20 samples today and 20 on each of at least three prior days. Compare equivalent altitude bands. A shorter range can reflect a different traffic pattern. The density and historical bearing views include MLAT. The daily local maximum excludes MLAT and samples beyond MAX_RANGE_NM when the day is summarised. A single accepted outlier can still affect it.
 
+## Complete data
+
+**How complete is the aircraft data?** on Receiver > Now shows how much of what aircraft say is up to date, by distance. Every 10 seconds the dashboard looks at each airborne aircraft heard in the last 10 seconds and notes how long ago each of its values was heard. The table covers the last ten full minutes.
+
+| Value | Up to date within |
+| --- | --- |
+| Position, altitude, ground speed, track, vertical rate | 15 s |
+| Heading, airspeed, selected altitude | 30 s |
+| Callsign, squawk | 60 s |
+
+An aircraft is **complete** when its position, altitude, ground speed and track are all up to date. Only aircraft that send ADS-B count for this, including those whose position is missing at that moment. The others are shown on their own, since they never give a position and the rest depends on what the radars ask them.
+
+- The position has to be the aircraft's own. MLAT positions do not count. Speed and track can also come from replies to radars, or from MLAT results.
+- An aircraft without a position of its own in the last minute has no known distance. It counts under **All** only.
+- Distant aircraft are heard less well. More distant traffic lowers the overall figure without any change in the receiver, so compare the same distance.
+- With readsb as the only source, just the position is measured: readsb does not say when it heard the rest. In hybrid mode, only values from the Beast input count.
+
+Receiver > History has the same figure under **Performance over time**, as **Complete data**. The counts by distance are kept for 30 days, the overall figure for 365 days, for the usual range on Receiver > Now.
+
 ## Hardware statistics
 
 In Beast mode, turn on **Read receiver figures from readsb** in Settings, under More settings, and check that the paths there can be read on the computer that runs the dashboard. With Docker, add the folders to `docker-compose.yml` as read-only volumes.

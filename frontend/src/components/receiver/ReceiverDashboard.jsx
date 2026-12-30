@@ -4,16 +4,18 @@ import ReceiverRaster from '../ReceiverRaster'
 import { Deferred, Guard, Panel, fmt, useHistory } from './Panels'
 import { Timeline, Daily, Diagnostics } from './History'
 import { Coverage, Aircraft } from './Coverage'
+import { Completeness } from './Completeness'
+import { completeShare } from '../../utils/freshness'
 import s from './Receiver.module.css'
 
 const cards = [
   ['msgs', 'Messages/s', 0], ['aircraft', 'Aircraft', 0], ['per_aircraft', 'Messages/s per aircraft', 1],
-  ['fresh_adsb', 'ADS-B positions', 0], ['fresh_mlat', 'MLAT positions', 0], ['range', 'Range (95%)', 1, ' nm'],
+  ['fresh_adsb', 'ADS-B positions', 0], ['fresh_mlat', 'MLAT positions', 0], ['complete', 'Complete data', 0, '%'], ['range', 'Range (95%)', 1, ' nm'],
   ['weak', 'Weakest 10% signal', 1, ' dBFS'], ['rejected', 'Rejected messages', 2, '%'],
 ]
 // readsb hands over aircraft, not messages, so nothing about single messages can be measured.
 const fromReadsb = r => r.mode === 'readsb'
-const needMessages = new Set(['per_aircraft', 'weak', 'rejected'])
+const needMessages = new Set(['complete', 'per_aircraft', 'weak', 'rejected'])
 
 const Trend = memo(function Trend({ points, metric }) {
   const values = points.map(p => p[metric]).filter(Number.isFinite)
@@ -29,7 +31,7 @@ const Trend = memo(function Trend({ points, metric }) {
   </svg>
 })
 
-function Summary({ r, reference, connected, snapshot }) {
+function Summary({ r, reference, connected, snapshot, freshness }) {
   const age = r.last_message_age_s
   const stale = !connected || age == null || age > 10
   const state = !connected ? 'Cannot reach the dashboard server' : !r.mode ? 'Waiting for data'
@@ -40,7 +42,7 @@ function Summary({ r, reference, connected, snapshot }) {
   const values = {
     msgs: readsb ? snapshot?.msg_per_sec : rate, aircraft: r.tracked ?? snapshot?.aircraft_count,
     per_aircraft: rate != null && r.tracked ? rate / r.tracked : null,
-    fresh_adsb: r.fresh_adsb, fresh_mlat: r.fresh_mlat, range: r.range_p95_nm,
+    fresh_adsb: r.fresh_adsb, fresh_mlat: r.fresh_mlat, complete: completeShare(freshness.data?.recent), range: r.range_p95_nm,
     weak: r.signal_p10_dbfs, rejected: r.local_input ? 100 * r.rejected / r.local_input : null,
   }
   const ref = reference.data
@@ -112,7 +114,7 @@ function ReplyConflicts() {
   </section>
 }
 
-function Health({ r, connected }) {
+function Health({ r, connected, freshness }) {
   const quality = useVisibleHistory('/api/history/receiver/quality')
   const stats = r.stats?.age_s > 120 ? {} : r.stats || {}
   const rate = n => n != null && r.window_s ? fmt(n / r.window_s, 1, '/s') : '—'
@@ -167,6 +169,7 @@ function Health({ r, connected }) {
       </div>)}
       <Quality resource={quality} altitude/>
     </Panel>}
+    <Completeness resource={freshness}/>
   </div>
 }
 
@@ -179,12 +182,13 @@ const History = memo(function History({ readsb }) {
 
 export default function ReceiverDashboard({ snapshot, connected, onSelectIcao }) {
   const reference = useHistory('/api/history/receiver/reference')
+  const freshness = useVisibleHistory('/api/history/receiver/freshness')
   const [details, setDetails] = useState(false)
   const r = connected ? snapshot?.receiver ?? {} : {}
   return <main className={s.main}>
-    <Guard name="receiver summary"><Summary r={r} connected={connected} snapshot={snapshot} reference={reference} /></Guard>
+    <Guard name="receiver summary"><Summary r={r} connected={connected} snapshot={snapshot} reference={reference} freshness={freshness} /></Guard>
     <Guard name="activity by time of day"><ReceiverRaster readsb={fromReadsb(r)} noise={Boolean(r.stats_enabled)} /></Guard>
-    <Guard name="receiver diagnostics"><Health r={r} connected={connected} /></Guard>
+    <Guard name="receiver diagnostics"><Health r={r} connected={connected} freshness={freshness} /></Guard>
     <History readsb={fromReadsb(r)} />
     <Deferred>
       <Guard name="directional coverage"><Coverage /></Guard>

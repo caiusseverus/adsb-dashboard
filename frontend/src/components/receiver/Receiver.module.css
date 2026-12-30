@@ -131,3 +131,24 @@
   .qualityStats { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .qualityStats dd { font-size: 13px; }
 }
+
+.wide { grid-column: 1 / -1; }
+.freshness { overflow-x: auto; margin-top: 10px; }
+.freshness table { width: 100%; border-collapse: separate; border-spacing: 2px; }
+.freshness :is(th, td) { padding: 6px 10px; text-align: right; white-space: nowrap; }
+.freshness th { font-weight: 500; }
+.freshness th:first-child { text-align: left; }
+.freshness td { color: var(--text); border-radius: 3px; }
+.freshness small { color: var(--text-muted); font-size: 12px; }
+.freshness .completeRow :is(th, td) { font-weight: 700; color: var(--text); }
+.freshness .few { color: var(--text-muted); opacity: .6; }
+.about summary { cursor: pointer; color: var(--accent); }
+@media (max-width: 590px) {
+  .freshness table { font-size: 11px; border-spacing: 1px; }
+  .freshness :is(th, td) { padding: 6px 3px; white-space: normal; }
+  .freshness small { display: block; font-size: 11px; }
+}
+@media (max-width: 360px) {
+  .freshness table { border-spacing: 0 1px; }
+  .freshness :is(th, td) { padding: 6px 1px; }
+}
