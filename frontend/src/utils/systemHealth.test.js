@@ -90,3 +90,10 @@ test('lengths of time and growth', () => {
   assert.equal(growthText({ bytes: -2 * 1024 ** 2, days: 1 }), 'Shrank by 2.0 MB in 1 day.')
   assert.equal(growthText({ bytes: 5000, days: 2 }), 'No growth in 2 days.')
 })
+
+test('a backup state that can no longer be read is not taken for good', () => {
+  const page = look({}, { backupError: 'Server error (500)' })
+  assert.equal(page.says.text, 'Needs attention: backup')
+  assert.equal(page.Backup.text, 'Could not be checked: Server error (500). When last checked: Last backup 60 min ago.')
+  assert.equal(look({}, { backups: { enabled: false, files: [] }, backupError: 'x' }).says.state, 'ok')
+})

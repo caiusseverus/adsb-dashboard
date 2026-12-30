@@ -2,6 +2,7 @@
 import asyncio
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -152,6 +153,28 @@ def test_a_failed_save_is_kept(monkeypatch):
     fail[0] = False
     asyncio.run(main._save_gps())
     assert len(saved[0][0]) == 1 and saved[0][1] == [(T0, 5, 1, 0, T0)] and not watch.changed and not watch.hours
+
+
+def test_a_save_that_fails_during_shutdown_is_kept_for_the_final_one(monkeypatch):
+    watch, saved = Watch(), []
+    fly(watch, [[SURE] * 5 + [POOR]])
+    monkeypatch.setattr(main.gps_watch, "watch", watch)
+
+    def save(drops, hours):
+        time.sleep(.05)
+        saved.append(hours)
+        if len(saved) == 1:
+            raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(main.stats_db, "save_gps", save)
+
+    async def stop():
+        task = asyncio.create_task(main._save_gps())
+        await asyncio.sleep(.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await main._save_gps()
+    asyncio.run(stop())
+    assert saved == [[(T0, 5, 1, 0, T0)]] * 2 and not watch.hours
 
 
 @pytest.mark.parametrize("native", [True, False])

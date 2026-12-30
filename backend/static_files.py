@@ -8,6 +8,18 @@ from starlette.responses import FileResponse, Response
 from starlette.staticfiles import NotModifiedResponse
 
 
+def _takes_gzip(accept_encoding: str) -> bool:
+    weights = {}
+    for part in accept_encoding.lower().split(","):
+        name, *parameters = (piece.strip() for piece in part.split(";"))
+        weight = next((p[2:] for p in parameters if p.startswith("q=")), "1")
+        try:
+            weights[name] = float(weight)
+        except ValueError:
+            weights[name] = 0.0
+    return weights.get("gzip", weights.get("*", 0.0)) > 0
+
+
 class PageFiles(StaticFiles):
     """Files under assets/ have a hash of their content in their name, so a browser may keep them for
     good. All others, index.html above all, must be checked with the server each time."""
@@ -18,7 +30,7 @@ class PageFiles(StaticFiles):
         hashed = os.path.basename(os.path.dirname(path)) == "assets"
         response = FileResponse(path, status_code=status_code, stat_result=stat_result)
         # vite.config.js writes the .gz next to the original.
-        if hashed and "gzip" in headers.get("accept-encoding", ""):
+        if hashed and _takes_gzip(headers.get("accept-encoding", "")):
             try:
                 compressed = os.stat(path + ".gz")
             except OSError:

@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { autoLimits, mergeRaster } from '../utils/receiverRasterData'
-import { responseError } from '../utils/serverError'
+import { requestJson, responseError } from '../utils/serverError'
+import { within } from '../utils/timed'
 import styles from './ReceiverRaster.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { confirmAction } from '../utils/confirm'
@@ -77,9 +78,7 @@ function useHistory(days, metric, bucket) {
       const delta = previous?.cursor != null
         ? '&since=' + previous.cursor + '&event_version=' + encodeURIComponent(previous.event_version) : ''
       try {
-        const response = await fetch(url + delta, { signal: controller.signal })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const payload = await response.json()
+        const payload = await within(120_000, controller.signal, signal => requestJson(url + delta, 'GET', undefined, signal))
         if (controller.signal.aborted) return
         let data
         try {

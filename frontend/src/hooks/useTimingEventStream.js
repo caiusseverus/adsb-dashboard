@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { within } from '../utils/timed.js'
 
 const API_BASE = import.meta.env?.PROD ? '' : 'http://localhost:8000'
 const TIMING_WS_URL = import.meta.env?.PROD
@@ -6,6 +7,7 @@ const TIMING_WS_URL = import.meta.env?.PROD
   : 'ws://localhost:8000/ws/timing'
 
 const TIMING_POLL_FALLBACK_MS = 1000
+const FALLBACK_TIMEOUT_MS = 5000
 
 export function messageFieldCursor(previous, packet, receivedAtMs = performance.now()) {
   const { epoch, events = [], sampled_out = 0, skipped = 0 } = packet
@@ -82,6 +84,7 @@ export function useTimingEventStream(options = {}) {
     let closed = false
     let streamRevision = 0
     let fallbackInFlight = false
+    const stopped = new AbortController()
     const params = new URLSearchParams()
     if (messageField) params.set('message_field', '1')
     if (messageField && motion) params.set('motion', '1')
@@ -96,8 +99,8 @@ export function useTimingEventStream(options = {}) {
       fallbackInFlight = true
       const streamRevisionAtRequest = streamRevision
       const resume = messageFieldResume(cursorRef.current) || `${query ? '&' : ''}since_seq=${sinceSeqRef.current}`
-      fetch(apiUrl + resume)
-        .then(r => r.ok ? r.json() : null)
+      within(FALLBACK_TIMEOUT_MS, stopped.signal, signal =>
+        fetch(apiUrl + resume, { signal }).then(r => r.ok ? r.json() : null))
         .then(payload => {
           if (payload && !closed && streamRevision === streamRevisionAtRequest) {
             ingestPacket(payload)
@@ -173,6 +176,7 @@ export function useTimingEventStream(options = {}) {
     connect()
     return () => {
       closed = true
+      stopped.abort()
       clearTimeout(retryRef.current)
       clearInterval(pollRef.current)
       ws?.close()

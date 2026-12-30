@@ -1363,6 +1363,17 @@ def _cast_enabled() -> bool:
     return _cast_enabled_cache
 
 
+async def _to_its_end(save) -> None:
+    """Await save, also when the caller is cancelled meanwhile: the cancellation then follows its end.
+    So whatever a failed write puts back is there for the final save at shutdown."""
+    task = asyncio.ensure_future(save)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        raise
+
+
 async def _close_expired_visits(expired: list) -> None:
     """Persist timed-out visits and queue route enrichment when needed.
 
@@ -1374,10 +1385,11 @@ async def _close_expired_visits(expired: list) -> None:
          ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
         for ac in expired if _credible_aircraft(ac)
     )
-    if not _unsaved_visits:
-        return
-    # Taken off the list first: if shutdown cancels this call, the write still finishes in
-    # its thread, and the final call must not write the same visits again.
+    if _unsaved_visits:
+        await _to_its_end(_save_visits())
+
+
+async def _save_visits() -> None:
     visits = _unsaved_visits.copy()
     _unsaved_visits.clear()
     try:
@@ -1797,11 +1809,14 @@ async def _wind_loop() -> None:
 
 
 async def _save_gps() -> None:
+    await _to_its_end(_save_gps_changes())
+
+
+async def _save_gps_changes() -> None:
     watch = gps_watch.watch
     drops, hours = watch.changed, watch.hours
     if not drops and not hours:
         return
-    # Taken out first: a save that shutdown interrupts still finishes, and the hours must not be added twice.
     watch.changed, watch.hours = {}, {}
     if not await _db_step("gps", stats_db.save_gps, [gps_record.row(d) for d in drops.values()],
                           [(ts, *n) for ts, n in hours.items()]):
@@ -2516,6 +2531,9 @@ async def _request_timing_middleware(request, call_next):
 # Routes
 # ---------------------------------------------------------------------------
 
+_WS_FIRST_SEND_TIMEOUT_S = max(10.0, config.WS_SEND_TIMEOUT_S)  # the whole list, on a connection just opened
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
@@ -2538,7 +2556,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     try:
         # Send the current snapshot immediately on connect. Updates queue until it has gone,
         # so none can arrive before it and be undone by it.
-        await ws.send_text(await asyncio.to_thread(lambda: _json_dumps(state.get_snapshot())))
+        first = await asyncio.to_thread(lambda: _json_dumps(state.get_snapshot()))
+        await asyncio.wait_for(ws.send_text(first), timeout=_WS_FIRST_SEND_TIMEOUT_S)
         sender_task = asyncio.create_task(_sender())
         # Receive loop — keeps the connection alive; client messages are ignored
         while True:

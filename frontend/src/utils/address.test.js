@@ -39,3 +39,52 @@ test('Aircraft and periods are checked before use', () => {
     assert.equal(periodOf(start, length, now), null)
   }
 })
+
+// A browser's history, whose steps are told of later, as in a browser.
+function browser(...hashes) {
+  const entries = hashes.map(hash => ({ hash, state: null }))
+  let at = entries.length - 1
+  const events = new EventTarget()
+  const go = async by => {
+    await null
+    at += by
+    events.dispatchEvent(new Event('popstate'))
+    events.dispatchEvent(new Event('hashchange'))
+  }
+  globalThis.sessionStorage = { getItem: () => null, setItem() {} }
+  globalThis.window = {
+    location: { get hash() { return entries[at].hash } },
+    history: {
+      get state() { return entries[at].state }, back: () => go(-1),
+      pushState(state, _, hash) { entries.splice(++at, Infinity, { hash, state }) },
+      replaceState(state, _, hash) { entries[at] = { hash, state } },
+    },
+    addEventListener: (...a) => events.addEventListener(...a), removeEventListener: (...a) => events.removeEventListener(...a),
+  }
+  return { go, look: () => [entries.map(e => e.hash).join(' '), at] }
+}
+
+test('Back from unsaved changes leaves the history as it was, whatever the answer', async () => {
+  const { go, look } = browser('#/live', '#/map', '#/settings')
+  const { address, askBeforeLeaving, subscribe } = await import('./address.js')
+  const { onQuestion } = await import('./confirm.js')
+  const settled = () => new Promise(resolve => setTimeout(resolve, 5))
+  const answers = [false, true]
+  let asked = 0
+  onQuestion(({ resolve }) => { asked++; resolve(answers.shift()) })
+  assert.equal(address().page, 'settings')
+  const unsubscribe = subscribe(() => {})
+  askBeforeLeaving('Discard?')
+
+  await go(-1)
+  await settled()
+  assert.deepEqual([asked, address().page, look()], [1, 'settings', ['#/live #/map #/settings', 2]])
+
+  await go(-1)
+  await settled()
+  assert.deepEqual([asked, address().page, look()], [2, 'map', ['#/live #/map #/settings', 1]])
+
+  await go(-1)
+  assert.deepEqual([asked, address().page, look()[1]], [2, 'live', 0])
+  unsubscribe()
+})

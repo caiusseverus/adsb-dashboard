@@ -14,6 +14,7 @@ import {
 } from 'recharts'
 import { utcClock } from '../utils/events'
 import { requestJson } from '../utils/serverError'
+import { poll } from '../utils/timed'
 import styles from './PositionQualityPage.module.css'
 import { LINE_STRONG, TOOLTIP } from '../utils/theme'
 
@@ -29,52 +30,26 @@ export default function PositionQualityPage() {
   const [updatedAt, setUpdatedAt] = useState(null)
   const [error, setError] = useState(null)
   const [selectedIcao, setSelectedIcao] = useState(null)
-  const [detail, setDetail] = useState(null)
+  const [read, setRead] = useState(null)   // { icao, data }
+  const detail = read?.icao === selectedIcao ? read.data : null
 
-  useEffect(() => {
-    let alive = true
-    let id = null
-    const pull = async () => {
-      try {
-        const json = await requestJson(`${API_BASE}/api/position-quality`)
-        if (!alive) return
-        setRows(json.aircraft ?? [])
-        setUpdatedAt(json.updated_at ?? null)
-        setError(json.error ? `Could not read readsb: ${json.error}` : null)
-      } catch (e) {
-        if (!alive) return
-        setRows([])
-        setError(`Could not load the comparison: ${e.message}`)
-      }
-    }
-    const start = () => { pull(); id = setInterval(pull, 1000) }
-    const stop  = () => clearInterval(id)
-    const onVisibility = () => document.hidden ? stop() : start()
-    document.addEventListener('visibilitychange', onVisibility)
-    if (!document.hidden) start()
-    return () => { alive = false; stop(); document.removeEventListener('visibilitychange', onVisibility) }
-  }, [])
+  useEffect(() => poll(signal => requestJson(`${API_BASE}/api/position-quality`, 'GET', undefined, signal), {
+    ms: 1000,
+    onData: json => {
+      setRows(json.aircraft ?? [])
+      setUpdatedAt(json.updated_at ?? null)
+      setError(json.error ? `Could not read readsb: ${json.error}` : null)
+    },
+    onError: e => {
+      setRows([])
+      setError(`Could not load the comparison: ${e.message}`)
+    },
+  }), [])
 
   useEffect(() => {
     if (!selectedIcao) return
-    let alive = true
-    let id = null
-    const pull = async () => {
-      try {
-        const res = await fetch(`${API_BASE}/api/position-quality/${selectedIcao}`)
-        if (!res.ok) return
-        const json = await res.json()
-        if (alive) setDetail(json)
-      } catch {
-        // ignored
-      }
-    }
-    const start = () => { pull(); id = setInterval(pull, 1000) }
-    const stop  = () => clearInterval(id)
-    const onVisibility = () => document.hidden ? stop() : start()
-    document.addEventListener('visibilitychange', onVisibility)
-    if (!document.hidden) start()
-    return () => { alive = false; stop(); document.removeEventListener('visibilitychange', onVisibility) }
+    return poll(signal => requestJson(`${API_BASE}/api/position-quality/${selectedIcao}`, 'GET', undefined, signal),
+      { ms: 1000, onData: data => setRead({ icao: selectedIcao, data }) })
   }, [selectedIcao])
 
   const chartData = useMemo(
@@ -123,7 +98,7 @@ export default function PositionQualityPage() {
         <section className={styles.detailBox}>
           <div className={styles.detailHeader}>
             <h3>{selectedIcao} comparison</h3>
-            <button onClick={() => { setSelectedIcao(null); setDetail(null) }}>Close</button>
+            <button onClick={() => setSelectedIcao(null)}>Close</button>
           </div>
           <div className={styles.statsGrid}>
             <div>Positions: {detail.summary?.samples ?? 0}</div>

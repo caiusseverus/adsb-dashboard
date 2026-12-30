@@ -128,6 +128,7 @@ export default function BenchmarkPanel() {
   const timerRef       = useRef(null)
   const startTimeoutRef = useRef(null)
   const startedAt      = useRef(null)
+  const shown          = useRef(false)   // an answer that comes after the page was left starts nothing
 
   const stopPolling = useCallback(() => {
     clearInterval(pollRef.current)
@@ -137,6 +138,7 @@ export default function BenchmarkPanel() {
 
   const startPolling = useCallback(() => {
     stopPolling()
+    if (!shown.current) return
     startedAt.current = Date.now()
     setRunning(true)
     setElapsed(0)
@@ -171,6 +173,7 @@ export default function BenchmarkPanel() {
 
   // On mount, fetch cached result / status without triggering a run
   useEffect(() => {
+    shown.current = true
     fetch(`${API_BASE}/api/debug/benchmark/status`)
       .then(r => r.ok ? r.json() : null)
       .then(s => {
@@ -186,7 +189,10 @@ export default function BenchmarkPanel() {
         }
       })
       .catch(() => {})
-    return stopPolling
+    return () => {
+      shown.current = false
+      stopPolling()
+    }
   }, [startPolling, stopPolling])
 
   const handleRun = useCallback(async () => {

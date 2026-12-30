@@ -24,7 +24,11 @@ const POLL_MS = 5000
 const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681', known: TEXT }
 const CHECKS_SHOWN = 10
 
-const store = createPollingStore('/api/localise', POLL_MS, data => data, { status: null, aircraft: null, checks: null })
+function readAnswer(data) {
+  if (!data?.status || !Array.isArray(data.aircraft)) throw new Error('Unexpected answer')
+  return data
+}
+const store = createPollingStore('/api/localise', POLL_MS, readAnswer, { status: null, aircraft: null, checks: null })
 const idle = { subscribe: () => () => {}, current: () => null }
 
 function useDetail(icao) {

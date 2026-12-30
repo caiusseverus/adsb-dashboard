@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { requestJson } from '../utils/serverError'
-import { CONNECTION, fieldText, fieldValue, inLabels } from '../utils/serverSettings'
+import { CONNECTION, fieldText, fieldValue, inLabels, unsavedAfter } from '../utils/serverSettings'
 import { Message, NotLoaded, failed, useUnsaved } from './settingsParts'
 import styles from '../pages/SettingsPage.module.css'
 
@@ -46,14 +46,17 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   const edit = (field, value) => {
     setMsg(null)
     setDraft(({ [field.name]: _, ...rest }) =>
-      value === fieldText(field, data.values[field.name]) ? rest : { ...rest, [field.name]: value })
+      // During a save the old value counts as an edit too: it undoes what is being saved.
+      busy !== 'save' && value === fieldText(field, data.values[field.name]) ? rest : { ...rest, [field.name]: value })
   }
 
-  const send = async changes => {
+  // sent: the part of the draft that the changes save
+  const send = async (changes, sent) => {
     setBusy('save'); setMsg(null)
     try {
-      setData(await requestJson(`${API_BASE}/api/settings`, 'PUT', { changes }))
-      setDraft({})
+      const fresh = await requestJson(`${API_BASE}/api/settings`, 'PUT', { changes })
+      setData(fresh)
+      setDraft(now => unsavedAfter(now, sent, fields, fresh.values))
       setMsg({ ok: true, text: 'Saved' })
       onSaved?.()
     } catch (e) {
@@ -64,7 +67,7 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   }
   const save = event => {
     event.preventDefault()
-    send(Object.fromEntries(fields.filter(f => f.name in draft).map(f => [f.name, fieldValue(f, draft[f.name])])))
+    send(Object.fromEntries(fields.filter(f => f.name in draft).map(f => [f.name, fieldValue(f, draft[f.name])])), draft)
   }
 
   const connect = async () => {
@@ -102,7 +105,7 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
         <button type="submit" data-kind="primary" disabled={!edited || !!busy}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
         {test && <button type="button" onClick={connect} disabled={!!busy}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>}
         {secrets.map(f => <button key={f.name} type="button" data-kind="text" disabled={!!busy}
-          onClick={() => send({ [f.name]: '' })}>Remove {f.label}</button>)}
+          onClick={() => send({ [f.name]: '' }, {})}>Remove {f.label}</button>)}
         <Message msg={msg} />
       </div>
       {waiting && <span role="status">Takes effect after a restart.{data.can_restart

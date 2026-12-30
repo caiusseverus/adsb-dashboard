@@ -108,6 +108,7 @@ export default function FlowMapPage() {
     layer.addTo(map)
     return () => {
       layer.remove()
+      renderer.remove()   // the map keeps it, with its canvas, after the last cell has gone
       marker?.remove()
     }
   }, [data])

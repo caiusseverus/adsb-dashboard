@@ -377,6 +377,11 @@ export default function MessageFieldPage() {
     setSettings(old => ({ ...old, ...patch }))
     setHighlight('')
   }
+  // Density has no single aircraft to mark, so choosing one shows the points.
+  function mark(icao) {
+    if (icao && rendering === 'density') update({ rendering: 'points' })
+    setHighlight(icao)
+  }
   const isRate = projection === 'histogram'
   const polar = projection === 'polar'
   const xOptions = axes.filter(o => polar ? metrics[o.value].angle : !isRate || ['range', 'bearing'].includes(o.value))
@@ -448,13 +453,9 @@ export default function MessageFieldPage() {
           <span>Strongest: {formatSignalDbfs(frame.strongest)}</span>
           {highlight && <button onClick={() => setHighlight('')}>Clear {highlight} ×</button>}
         </div>
-        <MessageFieldCanvas colour={scale} empty={empty} frame={frame} settings={settings} highlight={highlight}
-          onHighlight={icao => {
-            if (icao && rendering === 'density') update({ rendering: 'points' })
-            setHighlight(icao)
-          }} />
+        <MessageFieldCanvas colour={scale} empty={empty} frame={frame} settings={settings} highlight={highlight} onHighlight={mark} />
         <Legend scale={scale} settings={settings} frame={frame} />
-        {!isRate && <PlotList label="Aircraft in the plot" onSelect={icao => setHighlight(icao === highlight ? '' : icao)}
+        {!isRate && <PlotList label="Aircraft in the plot" onSelect={icao => mark(icao === highlight ? '' : icao)}
           items={heard.map(icao => ({ id: icao, text: icao, pressed: icao === highlight }))} />}
       </Panel>
     </main>

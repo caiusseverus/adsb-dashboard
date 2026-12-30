@@ -74,6 +74,21 @@ def test_a_shutdown_during_the_write_does_not_save_visits_twice(db, monkeypatch)
     assert sorted(v[0] for v in visits(db)) == ["AAAAAA", "BBBBBB"]
 
 
+def test_visits_of_a_write_that_fails_during_shutdown_are_saved_by_the_final_call(db, monkeypatch):
+    write = failing(db.write_visits, 1)
+    monkeypatch.setattr(db, "write_visits", lambda rows: time.sleep(.05) or write(rows))
+
+    async def stop():
+        task = asyncio.create_task(main._close_expired_visits([aircraft("AAAAAA")]))
+        await asyncio.sleep(.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+        await main._close_expired_visits([aircraft("BBBBBB")])
+    asyncio.run(stop())
+    assert [v[0] for v in visits(db)] == ["AAAAAA", "BBBBBB"]
+
+
 def run_lookups(monkeypatch, until, lookup=lambda callsign: ("EGLL", "LFPG")):
     real = asyncio.sleep
 

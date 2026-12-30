@@ -1,4 +1,5 @@
 import { Component, useEffect, useRef, useState } from 'react'
+import { within } from '../../utils/timed'
 import s from './Receiver.module.css'
 
 export const fmt = (v, digits = 0, unit = '') => Number.isFinite(v)
@@ -30,9 +31,11 @@ export function useHistory(url, interval = 60000) {
       }
       let next = interval
       try {
-        const response = await fetch(url, { signal: controller.signal })
-        if (!response.ok) throw new Error('HTTP ' + response.status)
-        const data = await response.json()
+        const [response, data] = await within(120_000, controller.signal, async signal => {
+          const response = await fetch(url, { signal })
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          return [response, await response.json()]
+        })
         if (controller.signal.aborted) return
         if (!data || typeof data !== 'object' || data.detail) throw new Error('Unexpected history response')
         const warming = response.headers.get('X-History-Warming') === 'true'

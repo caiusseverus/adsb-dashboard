@@ -86,6 +86,14 @@ function backup(b, now) {
   return [newest == null ? 'wait' : 'ok', last]
 }
 
+function backupCheck(backups, error, now) {
+  const known = backups && backup(backups, now)
+  if (!error) return known ?? backup(null)
+  // What was read before may no longer hold, unless it was a fault already or backups are off.
+  if (known && (known[0] === 'bad' || known[0] === 'off')) return known
+  return ['warn', `Could not be checked: ${error.replace(/\.$/, '')}.${known ? ` When last checked: ${known[1]}` : ''}`]
+}
+
 /**
  * What the Status page says of each part, most important first: { name, state, text }.
  * state: ok, warn, bad, off (turned off) or wait (not known yet). A part this machine
@@ -103,7 +111,7 @@ export function healthChecks(health, { backups, backupError, slowDecoder } = {})
     ['Memory', memory(host)],
     ['Temperature', temperature(host)],
     ['Power', power(host)],
-    ['Backup', backupError && !backups ? ['warn', `Could not be checked: ${backupError.replace(/\.$/, '')}.`] : backup(backups, health.time)],
+    ['Backup', backupCheck(backups, backupError, health.time)],
   ].filter(([, result]) => result).map(([name, [state, text]]) => ({ name, state, text }))
 }
 

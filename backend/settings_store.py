@@ -4,6 +4,7 @@ They live in the database and are read from the config module, as before. A valu
 (backend/.env, or environment: in docker-compose.yml) is copied in once, at the first start that
 finds the receiver there; from then on the saved value is used and the environment is ignored.
 """
+import ipaddress
 import json
 import logging
 import math
@@ -32,7 +33,13 @@ def _text(limit: int = 500) -> Callable[[str], str]:
 
 
 def host(raw: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9._:%-]{1,253}", raw) or raw.startswith("-"):
+    good = re.fullmatch(r"[A-Za-z0-9._:%-]{1,253}", raw) and not raw.startswith("-")
+    if good and ":" in raw:  # only an IPv6 address has colons; else it is a port
+        try:
+            ipaddress.IPv6Address(raw)
+        except ValueError:
+            good = False
+    if not good:
         raise ValueError("must be a name or an IP address, without http:// or a port")
     return raw
 
@@ -62,7 +69,11 @@ def _number(low: float, high: float) -> Callable[[str], float]:
 
 
 def _switch(raw: str) -> bool:
-    return raw.lower() not in ("0", "false", "no", "off")
+    value = {"1": True, "true": True, "yes": True, "on": True,
+             "0": False, "false": False, "no": False, "off": False}.get(raw.lower())
+    if value is None:
+        raise ValueError("must be true or false")
+    return value
 
 
 def _choice(*names: str) -> Callable[[str], str]:
@@ -86,8 +97,16 @@ def _altitude(raw: str) -> float:
 def _mlat(raw: str) -> str:
     for entry in filter(None, (part.strip() for part in raw.split(","))):
         # A name is optional in neither form: Name@host:port, or Name:port on the receiver's host.
-        if not re.fullmatch(r"[^@:,]+(@[A-Za-z0-9._%:\[\]-]+)?\s*:\s*\d{1,5}\s*", entry):
+        found = re.fullmatch(r"[^@:,]+(?:@([A-Za-z0-9._%:\[\]-]+))?\s*:\s*(\d{1,5})\s*", entry)
+        if not found:
             raise ValueError(f"has an entry that cannot be read: {entry}. Use Name@host:port")
+        try:
+            if found[1]:
+                host(found[1].removeprefix("[").removesuffix("]"))
+        except ValueError as exc:
+            raise ValueError(f"has an entry whose host {exc}: {entry}") from None
+        if not 1 <= int(found[2]) <= 65535:
+            raise ValueError(f"has an entry whose port must be from 1 to 65535: {entry}")
     return _text(2000)(raw)
 
 

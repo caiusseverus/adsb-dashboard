@@ -16,6 +16,7 @@ import { codeName } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 import { changeAddress, wholeNumber } from '../utils/address'
+import { poll } from '../utils/timed'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_SCHEMA_VERSION = 1
@@ -161,17 +162,15 @@ function useRadarStatus() {
   const [radarOff, setRadarOff] = useState(null)
 
   useEffect(() => {
-    const controller = new AbortController()
     let before = null
-    async function fetchStatus() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/status`, {
-        endpoint: 'status',
-        trigger: 'page_load_or_poll',
-        signal: controller.signal,
-      })
+    const read = signal => trackedRadarFetchJson(`${API_BASE}/api/status`, {
+      endpoint: 'status',
+      trigger: 'page_load_or_poll',
+      signal,
+    })
+    function take(d) {   // null when it could not be read
       const lat = d?.config?.receiver_lat
       const lon = d?.config?.receiver_lon
-      if (controller.signal.aborted) return
       if (lat != null && lon != null) setReceiverPosition(was => was?.lat === lat && was.lon === lon ? was : { lat, lon })
       // Shown only while more is being lost, not for a loss long past.
       const losses = d?.radar_core?.event_losses
@@ -181,12 +180,7 @@ function useRadarStatus() {
       }
       if (d) setRadarOff(describeRadarOff(d.radar_core))
     }
-    fetchStatus()
-    const id = setInterval(fetchStatus, 60_000)
-    return () => {
-      controller.abort()
-      clearInterval(id)
-    }
+    return poll(read, { ms: 60_000, timeoutMs: 30_000, onData: take })
   }, [])
 
   return { receiverPosition, eventLosses, radarOff }

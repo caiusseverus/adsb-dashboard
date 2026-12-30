@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import styles from './StatusPage.module.css'
 import BenchmarkPanel from './BenchmarkPanel'
 import { responseError } from '../utils/serverError'
@@ -77,6 +77,7 @@ function AircraftDebug() {
   const [loading,  setLoading]  = useState(false)
   const [error,    setError]    = useState(null)
   const [override, setOverride] = useState(null)  // {field, value, status}
+  const shown = useRef(null)  // the aircraft last looked up: a late answer for another is left out
 
   const lookup = useCallback(async () => {
     const icao = input.trim().toUpperCase()
@@ -84,6 +85,8 @@ function AircraftDebug() {
       setError('Enter 6 characters, 0–9 and A–F.')
       return
     }
+    if (loading) return
+    shown.current = icao
     setLoading(true); setError(null); setResult(null); setLive(null); setOverride(null)
     try {
       const [r, rl] = await Promise.all([
@@ -98,10 +101,11 @@ function AircraftDebug() {
     } finally {
       setLoading(false)
     }
-  }, [input])
+  }, [input, loading])
 
   const applyOverride = useCallback(async (field, value) => {
     if (!result) return
+    const { icao } = result
     const { label } = DEBUG_FIELDS.find(f => f.key === field)
     const current = extractField(result.registry, 'registry', field)
     if (!await confirmAction({
@@ -109,7 +113,8 @@ function AircraftDebug() {
       text: `Now: ${current ?? 'none'}\nNew: ${value}\n\nThis cannot be undone.`,
       action: 'Change',
     })) return
-    setOverride({ field, value, status: 'saving' })
+    const report = state => { if (shown.current === icao) setOverride({ field, value, ...state }) }
+    report({ status: 'saving' })
     try {
       const r = await fetch(`${API_BASE}/api/debug/aircraft/${result.icao}/override`, {
         method: 'POST',
@@ -117,12 +122,14 @@ function AircraftDebug() {
         body: JSON.stringify({ field, value: String(value) }),
       })
       if (!r.ok) throw new Error(await responseError(r))
-      setOverride({ field, value, status: 'ok' })
+      report({ status: 'ok' })
       // Refresh registry row
       const fresh = await fetch(`${API_BASE}/api/debug/aircraft/${result.icao}`)
-      if (fresh.ok) setResult(await fresh.json())
+      if (!fresh.ok) return
+      const data = await fresh.json()
+      if (shown.current === icao) setResult(data)
     } catch (e) {
-      setOverride({ field, value, status: 'error', msg: e.message })
+      report({ status: 'error', msg: e.message })
     }
   }, [result])
 
@@ -236,10 +243,12 @@ function TypeManufacturerDebug() {
   const [error,    setError]    = useState(null)
   const [mfrInput, setMfrInput] = useState('')
   const [saveStatus, setSaveStatus] = useState(null)  // 'saving' | 'ok' | 'error' | 'deleted'
+  const shown = useRef(null)  // the type last looked up: a late answer for another is left out
 
   const lookup = useCallback(async () => {
     const tc = input.trim().toUpperCase()
-    if (!tc) return
+    if (!tc || loading) return
+    shown.current = tc
     setLoading(true); setError(null); setResult(null); setSaveStatus(null)
     try {
       const r = await fetch(`${API_BASE}/api/debug/type/${tc}`)
@@ -252,7 +261,7 @@ function TypeManufacturerDebug() {
     } finally {
       setLoading(false)
     }
-  }, [input])
+  }, [input, loading])
 
   const save = useCallback(async () => {
     if (!result || !mfrInput.trim()) return
@@ -264,10 +273,11 @@ function TypeManufacturerDebug() {
         body: JSON.stringify({ manufacturer: mfrInput.trim() }),
       })
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      if (shown.current !== result.type_code) return
       setResult(prev => ({ ...prev, override: mfrInput.trim() }))
       setSaveStatus('ok')
     } catch {
-      setSaveStatus('error')
+      if (shown.current === result.type_code) setSaveStatus('error')
     }
   }, [result, mfrInput])
 
@@ -279,11 +289,12 @@ function TypeManufacturerDebug() {
         method: 'DELETE',
       })
       if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`)
+      if (shown.current !== result.type_code) return
       setResult(prev => ({ ...prev, override: null }))
       setMfrInput('')
       setSaveStatus('deleted')
     } catch {
-      setSaveStatus('error')
+      if (shown.current === result.type_code) setSaveStatus('error')
     }
   }, [result])
 

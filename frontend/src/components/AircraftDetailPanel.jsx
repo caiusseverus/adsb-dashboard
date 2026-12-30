@@ -156,6 +156,11 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
   const [watchBusy, setWatchBusy] = useState(false)
   const [failure, setFailure] = useState(null)
   const [activeVisitId, setActiveVisitId] = useState(null)
+  const [visitTs, setVisitTs] = useState(initialVisitTs)
+  if (visitTs !== initialVisitTs) {   // Back or Forward to another visit of this aircraft
+    setVisitTs(initialVisitTs)
+    setActiveVisitId(null)
+  }
   const [photo, setPhoto] = useState(null)
   const [route, setRoute] = useState(null)
 
@@ -225,8 +230,9 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
     return () => window.removeEventListener('keydown', onKey)
   }, [mode, onClose])
 
-  // Live data: prefer real-time snapshot
-  const liveData = snapshot?.aircraft?.find(a => a.icao === icao) ?? data?.live
+  // What was read with the details is of that moment: it serves only until the first live update,
+  // and an aircraft not in the update has gone.
+  const liveData = snapshot?.aircraft ? snapshot.aircraft.find(a => a.icao === icao) : data?.live
 
   const regStr = data?.registration || ''
   const typeStr = data?.type_code

@@ -154,10 +154,19 @@ def test_a_restart_setting_waits_for_the_restart(store):
 @pytest.mark.parametrize("name, value", [
     ("BEAST_HOST", "http://pi"), ("BEAST_HOST", "-oops"), ("MLAT_SERVERS", "nonsense"), ("BACKUP_PATH", "relative"),
     ("NTFY_URL", "file:///etc/passwd"), ("MAX_RANGE_NM", "nan"), ("MLAT_FUSION", "magic"), ("HOME_COUNTRY", "x\ny"),
+    ("TERRAIN_ENABLED", "flase"), ("BEAST_HOST", "pi:30005"), ("BEAST_HOST", "10.0.0.1:30005"),
+    ("MLAT_SERVERS", "A@pi:70000"), ("MLAT_SERVERS", "A:0"), ("MLAT_SERVERS", "A@pi:30105:30106"),
 ])
 def test_values_that_could_never_work_are_refused(name, value):
     with pytest.raises(ValueError):
         settings_store.SETTINGS[name].read(value)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("BEAST_HOST", "fe80::1%eth0"), ("BEAST_HOST", "my_pi.local"), ("MLAT_SERVERS", "A@pi:30105, B:30106,C@[::1]:30107"),
+])
+def test_values_that_work_are_taken(name, value):
+    assert settings_store.SETTINGS[name].read(value) == value
 
 
 # ── Every setting named in the code has exactly one place. ──

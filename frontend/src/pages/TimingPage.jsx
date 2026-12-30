@@ -52,6 +52,7 @@ const SOURCE_LABELS = {
 }
 const RENDER_HOLDBACK_US = 650_000
 const TIMING_BUFFER_MAX = 60_000
+const LOST_MS = 5000   // without a packet from the socket or its fallback
 const EMPTY_TIMING_VIEW = { nowUs: 0, events: [] }
 const SIGNAL_BUCKET_COUNT = 12
 const SIGNAL_BIN_US = 100_000
@@ -75,6 +76,7 @@ function Panel({ title, controls, children }) {
 
 function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
   const [data, setData] = useState(null)
+  const [lost, setLost] = useState(false)
   const wsRef = useRef(null)
   const configuration = useMemo(() => ({
     timing_window_s: timingWindowS,
@@ -88,6 +90,7 @@ function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
     let retryTimer
     let pollController
     let lastSocketPacket = performance.now()
+    let lastPacket = performance.now()
     let sinceSeq = 0
     let epoch
     let retainedWindow = 0
@@ -103,6 +106,8 @@ function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
       sinceSeq = Math.max(sinceSeq, timing.seq ?? events.at(-1)?.[0] ?? 0)
       const windowS = Number(timing.window_s ?? configurationRef.current.timing_window_s)
       retainedWindow = windowS
+      lastPacket = performance.now()
+      setLost(false)
       setData(previous => ({
         timing: mergeTimingEvents(previous?.timing, timing, windowS * 1_000_000),
         interrogators: packet.interrogators,
@@ -111,6 +116,7 @@ function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
     }
 
     const poll = async () => {
+      setLost(performance.now() - lastPacket > LOST_MS)
       if (closed || pollController || performance.now() - lastSocketPacket < 1500) return
       const config = configurationRef.current
       const params = new URLSearchParams(config)
@@ -173,7 +179,7 @@ function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(configuration))
   }, [configuration])
 
-  return data
+  return { data, lost }
 }
 
 function mergeTimingEvents(previousView, packet, windowUs) {
@@ -973,7 +979,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   const [interrogatorWindowS, setInterrogatorWindowS] = useUrlState('df11-window', 10, [5, 10, 20, 30, 60])
   const [timingWindowS, setTimingWindowS] = useUrlState('window', 5, [2, 5, 10])
   const timingWindowUs = timingWindowS * 1_000_000
-  const live = useTimingPageStream({ interrogatorWindowS, timingWindowS })
+  const { data: live, lost } = useTimingPageStream({ interrogatorWindowS, timingWindowS })
   const [snapshot, setSnapshot] = useState(null)
   const [excludeZero, setExcludeZero] = useUrlState('no-ii0', false)
   const [highlight, setHighlight] = useUrlState('code', null, codeNumber)
@@ -1056,6 +1062,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
             {SOURCE_ORDER.map(id => <option key={id} value={id}>{SOURCE_LABELS[id]}</option>)}
           </select>
         </label>
+        {lost && <strong role="alert">No timing data from the dashboard server. Retrying.</strong>}
       </div>
       <Fragment key={timing.epoch}>
         {highlight != null && interrogators && <RotationFold replies={timing.replies} key={highlight} iid={highlight}

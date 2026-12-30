@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { requestJson } from '../utils/serverError'
+import { poll } from '../utils/timed'
 import { fmtDateTime } from '../utils/format'
 import { useAddressText } from '../hooks/useUrlState'
 import { readNotes } from '../utils/releaseNotes'
@@ -8,7 +9,7 @@ import { Message, NotLoaded, failed } from './settingsParts'
 import styles from '../pages/SettingsPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const request = (path, method, body) => requestJson(`${API_BASE}/api/${path}`, method, body)
+const request = (path, method, body, signal) => requestJson(`${API_BASE}/api/${path}`, method, body, signal)
 
 const TAGS = { heading: 'h4', item: 'li', text: 'p' }
 
@@ -124,17 +125,17 @@ export default function UpdatesSection() {
   const section = useRef(null)
   const wanted = useAddressText('section') === 'updates'
 
-  const load = useCallback(async () => {
-    try {
-      const fresh = await request('update')
-      setData(fresh); setError(null); setWaiting(false)
-      return fresh
-    } catch (e) {
-      setError(e.message)
-      setWaiting(true)
-      return null
-    }
+  // An answer that was asked for before one already shown is left out.
+  const order = useRef({ asked: 0, shown: 0 })
+  const read = useCallback(async signal => {
+    const turn = ++order.current.asked
+    const fresh = await request('update', 'GET', undefined, signal)
+    if (turn < order.current.shown) return
+    order.current.shown = turn
+    setData(fresh); setError(null); setWaiting(false)
   }, [])
+  const lost = useCallback(e => { setError(e.message); setWaiting(true) }, [])
+  const load = useCallback(() => read().catch(lost), [read, lost])
   useEffect(() => { load() }, [load])
   const loaded = !!data
   useEffect(() => { if (wanted && loaded) section.current?.scrollIntoView() }, [wanted, loaded])
@@ -143,9 +144,8 @@ export default function UpdatesSection() {
   const running = progress?.state === 'running' || (asked !== null && (progress?.finished ?? 0) === asked)
   useEffect(() => {
     if (!running) return
-    const timer = setInterval(load, 2000)
-    return () => clearInterval(timer)
-  }, [running, load])
+    return poll(read, { ms: 2000, onData: () => {}, onError: lost })
+  }, [running, read, lost])
 
   if (!data) return (
     <section className={styles.card} ref={section}>
@@ -158,12 +158,15 @@ export default function UpdatesSection() {
     setBusy(true); setMsg(null)
     try { await action() } catch (e) { setMsg(failed(e, what)) } finally { setBusy(false) }
   }
-  const check = () => act('Not checked', async () => setData(await request('update/check', 'POST', {})))
+  const check = () => act('Not checked', async () => { await request('update/check', 'POST', {}); await load() })
   const daily = () => act('Not saved', async () => {
     const { enabled } = await request('update/daily', 'PUT', { enabled: !data.daily })
     setData(old => ({ ...old, daily: enabled }))
   })
-  const tests = event => act('Not saved', async () => setData(await request('update/tests', 'PUT', { enabled: event.target.value === 'tests' })))
+  const tests = event => act('Not saved', async () => {
+    await request('update/tests', 'PUT', { enabled: event.target.value === 'tests' })
+    await load()
+  })
   const update = () => act('Not started', async () => {
     if (!await confirmAction({ title: `Update to ${latest.version}?`, action: 'Update',
       text: 'The dashboard restarts and records nothing for a few minutes. The database is copied first.' })) return

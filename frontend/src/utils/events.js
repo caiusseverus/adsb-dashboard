@@ -106,7 +106,8 @@ export function eventTimeline(squawks, acas, start, end, most = 31) {
   const step = unit * Math.ceil((end - start) / unit / most)
   const origin = Math.floor(start / step) * step
   const bins = Array.from({ length: Math.ceil((end - origin) / step) }, (_, i) => ({
-    start: Math.max(start, origin + i * step), end: Math.min(end, origin + (i + 1) * step),
+    // The first bar's start moves on with the period; its key does not.
+    key: origin + i * step, start: Math.max(start, origin + i * step), end: Math.min(end, origin + (i + 1) * step),
     squawks: 0, acas: 0,
   }))
   for (const [key, rows] of Object.entries({ squawks, acas })) {

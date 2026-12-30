@@ -46,7 +46,7 @@ function RangeField({ label, value, onSave, disabled }) {
     <form className={styles.rangeGroup} onSubmit={save}>
       <span className={styles.rangeLabel}>within</span>
       <input className={styles.rangeInput} inputMode="decimal" placeholder="any" aria-label={label}
-        value={text} disabled={disabled} aria-invalid={msg?.ok === false}
+        value={text} disabled={disabled} readOnly={saving} aria-invalid={msg?.ok === false}
         onChange={e => { setText(e.target.value); setMsg(null) }} />
       <span className={styles.rangeUnit}>nm</span>
       {edited && <button type="submit" data-kind="primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
@@ -285,7 +285,7 @@ function BackupSection() {
     try {
       await requestJson(`${API_BASE}/api/notify/backup`, 'PUT', { path: form.path.trim(), retain })
       const fresh = await load()
-      setDraft(null)
+      setDraft(now => now === draft ? null : now)   // edits made meanwhile stay
       setMsg({ ok: true, text: fresh?.enabled === false ? 'Saved. Backups are off.' : 'Saved' })
     } catch (e) {
       setMsg(failed(e))
@@ -569,7 +569,7 @@ function CastSection() {
       const next = { ...cfg, display_seconds: seconds.value, cooldown_minutes: minutes.value }
       await requestJson(`${API_BASE}/api/cast/config`, 'PUT', next)
       setSaved(next)
-      setDraft(null)
+      setDraft(now => now === draft ? null : now)
       setCfgMsg({ ok: true, text: 'Saved' })
     } catch (e) {
       setCfgMsg(failed(e))
@@ -752,7 +752,7 @@ function ReceiverSection({ onChange }) {
     try {
       const fresh = await requestJson(`${API_BASE}/api/receiver-location`, 'PUT', place)
       setData(fresh)
-      setDraft(null)
+      setDraft(now => now === draft ? null : now)
       onChange([fresh.lat, fresh.lon])
       setMsg({ ok: true, text: 'Saved' })
     } catch (e) {

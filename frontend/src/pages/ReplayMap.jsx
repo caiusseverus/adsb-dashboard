@@ -10,6 +10,8 @@ import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
+import { requestJson } from '../utils/serverError'
+import { within } from '../utils/timed'
 import { closeMap } from '../utils/closeMap'
 import { formatOperator } from '../utils/formatOperator'
 
@@ -27,7 +29,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
   const map = useRef(null)
   const markers = useRef(new Map())
   const start = period.start + hour * 3600
-  const duration = Math.min(period.duration, 3600)
+  const duration = Math.min(period.duration - hour * 3600, 3600)   // the last hour may be a part
   const [selected, setSelected] = useState(null)
   const active = !!runs?.length && (sky || !!receiver)
   const frame = useMemo(() => sky ? skyReplayFrame(runs || [], second + 180, 180) : null,
@@ -55,9 +57,8 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
     setPlaying(false)
     setSecond(0)
     // Include nearby samples for interpolation across hour boundaries.
-    fetch('/api/coverage/timelapse?start_ts=' + (start - 180) + '&end_ts=' + (start + duration + 180),
-      { signal: controller.signal })
-      .then(r => r.ok ? r.json() : Promise.reject())
+    const url = '/api/coverage/timelapse?start_ts=' + (start - 180) + '&end_ts=' + (start + duration + 180)
+    within(60_000, controller.signal, signal => requestJson(url, 'GET', undefined, signal))
       .then(data => {
         if (controller.signal.aborted) return
         const segments = data.tracks.flatMap(t => replaySegments(t, data.max_range_nm || Infinity))
@@ -118,7 +119,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       <strong>Replay · {utcDay(start)}</strong>
       {period.duration > 3600 && <select aria-label="Replay hour UTC" value={hour}
         onChange={e => setHour(Number(e.target.value))}>
-        {Array.from({length: 24}, (_, i) => <option key={i} value={i}>{utcTime(period.start + i * 3600)} UTC</option>)}
+        {Array.from({ length: Math.ceil(period.duration / 3600) }, (_, i) => <option key={i} value={i}>{utcTime(period.start + i * 3600)} UTC</option>)}
       </select>}
       <button disabled={!active} onClick={() => {
         if (second >= duration) setSecond(0)

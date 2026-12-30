@@ -87,20 +87,20 @@ export function askBeforeLeaving(title) {
   }
 }
 
-// Whether to go there now. If something would be lost it asks, and goes once the person agrees.
-function mayGo(next, step) {
+// Whether to go there now. If something would be lost it asks, and calls `go` once the person agrees.
+function mayGo(next, go) {
   if (!unsaved.size || next.page === address().page) return true
   const [{ title }] = unsaved
   confirmAction({ title, action: 'Discard', keep: 'Keep editing' }).then(agreed => {
     if (!agreed) return
     unsaved.clear()
-    write(next, step)
+    go()
   })
   return false
 }
 
 function write(next, step) {
-  if (!mayGo(next, step)) return
+  if (!mayGo(next, () => write(next, step))) return
   const from = formatAddress(address())
   const hash = formatAddress(next)
   if (hash === from) return
@@ -114,7 +114,9 @@ function write(next, step) {
 function follow() {
   const next = parseAddress(window.location.hash)
   if (formatAddress(next) === formatAddress(address())) return
-  if (mayGo(next, true)) show(next)
+  // The browser is there already. While the person is asked, this page is put back as a step after
+  // it, so going is one step back, and leaves Back and Forward as they were.
+  if (mayGo(next, () => window.history.back())) show(next)
   else window.history.pushState(null, '', formatAddress(address()))
 }
 

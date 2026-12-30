@@ -60,6 +60,13 @@ export function fieldValue({ type, per = 1 }, text) {
   return type === 'number' && per !== 1 && trimmed && Number.isFinite(Number(trimmed)) ? String(Math.round(Number(trimmed) * per)) : trimmed
 }
 
+/** The edits still unsaved after `sent` was saved: those made meanwhile. values: what the server now has. */
+export function unsavedAfter(draft, sent, fields, values) {
+  return Object.fromEntries(fields.filter(({ name }) => name in draft && draft[name] !== sent[name])
+    .filter(field => draft[field.name] !== fieldText(field, values[field.name]))
+    .map(({ name }) => [name, draft[name]]))
+}
+
 /** The server names settings by their own names; the page by their labels. */
 export function inLabels(message, fields) {
   const field = fields.find(({ name }) => message.startsWith(name + ' '))

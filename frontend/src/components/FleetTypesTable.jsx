@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useFleetData } from '../hooks/useFleetData'
 import { formatAgo, fmtAlt, fmtDateTime } from '../utils/format'
 import { formatOperator } from '../utils/formatOperator'
@@ -113,6 +113,9 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
   const result = useTableData('types_table', page, since, milFilter, fields)
   const { data } = result
   const total = data?.total ?? 0
+  // Another period may have fewer pages.
+  const lastPage = data ? Math.max(0, Math.ceil(total / PAGE_SIZE) - 1) : page
+  useEffect(() => { if (page > lastPage) setFilters({ page: lastPage }) }, [page, lastPage, setFilters])
 
   function changeFilters(changes) {
     setFilters({ ...changes, page: 0 })

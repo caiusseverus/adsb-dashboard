@@ -16,8 +16,9 @@ export default function Dialog({ label, onClose, className = '', children }) {
   return (
     <dialog ref={ref} className={`${styles.dialog} ${className}`} aria-label={label}
       onCancel={event => { if (event.target === ref.current) { event.preventDefault(); onClose() } }}
-      // Some browsers close on a second Escape whatever the page says.
-      onClose={event => { if (event.target === ref.current) onClose() }}
+      // Some browsers close on a second Escape whatever the page says. An event of a close before the
+      // dialog was opened again, as StrictMode does in development, finds it open.
+      onClose={event => { if (event.target === ref.current && !ref.current.open) onClose() }}
       onMouseDown={event => { if (event.target === ref.current) onClose() }}>
       <div className={styles.content}>{children}</div>
     </dialog>

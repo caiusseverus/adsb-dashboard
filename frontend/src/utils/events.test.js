@@ -103,3 +103,13 @@ test('records from before write times are not read again', async t => {
   assert.equal(await read('/x?days=1'), await read('/x?days=1'))
   assert.match(calls[1], /since=0&/)
 })
+
+test('the first bar keeps its key as the period moves on', () => {
+  const DAY = 86400
+  const [before] = eventTimeline([], [], 10 * DAY + 100, 17 * DAY + 100)
+  const [after, second] = eventTimeline([], [], 10 * DAY + 115, 17 * DAY + 115)
+  assert.notEqual(before.start, after.start)
+  assert.equal(before.key, after.key)
+  assert.ok(after.key <= before.start && before.start < after.end)
+  assert.equal(second.key, second.start)
+})

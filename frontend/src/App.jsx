@@ -4,6 +4,7 @@ import { usePreference } from './hooks/usePreference'
 import SweepMark from './components/SweepMark'
 import { LOOK } from './utils/theme'
 import { useAddressPage, useAddressText } from './hooks/useUrlState'
+import { within } from './utils/timed'
 import { address, changeAddress, closeAircraft, icaoAddress, openAircraft, openPage, openPageWith, periodOf, wholeNumber } from './utils/address'
 import StatsBar from './components/StatsBar'
 import MlatScorecard from './components/MlatScorecard'
@@ -196,8 +197,10 @@ export default function App() {
     async function read() {
       let config
       try {
-        const response = await fetch(`${API_BASE}/api/status`, { signal: controller.signal })
-        if (response.ok) config = (await response.json()).config
+        await within(30_000, controller.signal, async signal => {
+          const response = await fetch(`${API_BASE}/api/status`, { signal })
+          if (response.ok) config = (await response.json()).config
+        })
       } catch { /* tried again below */ }
       if (controller.signal.aborted) return
       const { receiver_lat: lat, receiver_lon: lon } = config ?? {}

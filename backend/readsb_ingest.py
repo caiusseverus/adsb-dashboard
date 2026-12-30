@@ -24,6 +24,7 @@ except ImportError:
 
 import config
 import readsb_stats
+from receiver_location import Place
 
 if TYPE_CHECKING:
     from aircraft_state import AircraftState
@@ -58,18 +59,16 @@ def _load_receiver_position() -> None:
 
     path = os.path.join(config.READSB_JSON_DIR, "receiver.json")
     data = _read_json_file(path)
-    if not data:
+    if not isinstance(data, dict) or data.get("lat") is None or data.get("lon") is None:
         return
 
-    lat = data.get("lat")
-    lon = data.get("lon")
-    if lat is not None and lon is not None:
-        config.RECEIVER_LAT = float(lat)
-        config.RECEIVER_LON = float(lon)
-        log.info(
-            "readsb_ingest: receiver position from receiver.json: %.4f, %.4f",
-            config.RECEIVER_LAT, config.RECEIVER_LON,
-        )
+    try:
+        place = Place(lat=data["lat"], lon=data["lon"])
+    except ValueError:
+        log.warning("readsb_ingest: the position in %s cannot be used; going on without it", path)
+        return
+    config.RECEIVER_LAT, config.RECEIVER_LON = place.lat, place.lon
+    log.info("readsb_ingest: receiver position from receiver.json: %.4f, %.4f", place.lat, place.lon)
 
 
 async def readsb_poller(state: "AircraftState") -> None:

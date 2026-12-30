@@ -59,3 +59,11 @@ def test_only_hashed_names_are_kept_by_the_browser(client):
     assert again.status == 304 and again.headers["cache-control"] == "no-cache"
     with pytest.raises(HTTPException):
         client("/assets/app-old.js")
+
+
+@pytest.mark.parametrize("accept, compressed", [
+    ("gzip;q=0", False), ("br, gzip; q=0.0, *", False), ("identity", False), ("xgzip", False), ("*;q=0", False),
+    ("gzip;q=0.5", True), ("GZIP", True), ("br;q=1, *;q=0.1", True),
+])
+def test_a_browser_that_refuses_gzip_gets_the_plain_file(client, accept, compressed):
+    assert ("content-encoding" in client("/assets/app-1a2b.js", accept_encoding=accept).headers) is compressed

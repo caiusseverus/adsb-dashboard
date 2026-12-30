@@ -11,6 +11,7 @@ POST /api/setup             saves the first-run answers together
 import asyncio
 import os
 import signal
+import threading
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -26,6 +27,7 @@ from db import stats_db
 
 router = APIRouter(prefix="/api", tags=["settings"])
 on_change: Optional[Callable[[set[str]], None]] = None  # set by main.py
+_setup_lock = threading.Lock()
 _FIND = ("localhost", "host.docker.internal")
 
 
@@ -117,23 +119,27 @@ async def test_receiver(body: Receiver) -> dict:
     return {"result": await receiver_probe.test(*body.checked())}
 
 
+def _save_setup(body: Setup) -> None:
+    with _setup_lock:  # of two at once, the second must find it done
+        if not settings_store.setup_needed(stats_db):
+            raise HTTPException(409, "The dashboard is already set up. Use Settings")
+        host, port = body.checked()
+        _check_country(body.country)
+        if (body.lat is None) != (body.lon is None):
+            raise HTTPException(400, "Enter both latitude and longitude, or neither")
+        if body.password:
+            try:
+                admin.set_first_password(body.password)
+            except admin.Refused as exc:
+                raise HTTPException(400, str(exc)) from exc
+        settings_store.save(stats_db, {"BEAST_HOST": host, "BEAST_PORT": port, "HOME_COUNTRY": body.country})
+        if body.lat is not None:
+            receiver_location.save(receiver_location.Place(lat=body.lat, lon=body.lon))
+        settings_store.finish_setup(stats_db)
+
+
 @router.post("/setup")
 async def finish_setup(body: Setup) -> dict:
-    if not await asyncio.to_thread(settings_store.setup_needed, stats_db):
-        raise HTTPException(409, "The dashboard is already set up. Use Settings")
-    host, port = body.checked()
-    _check_country(body.country)
-    if (body.lat is None) != (body.lon is None):
-        raise HTTPException(400, "Enter both latitude and longitude, or neither")
-    if body.password:
-        try:
-            await asyncio.to_thread(admin.set_first_password, body.password)
-        except admin.Refused as exc:
-            raise HTTPException(400, str(exc)) from exc
-    await asyncio.to_thread(settings_store.save, stats_db,
-                            {"BEAST_HOST": host, "BEAST_PORT": port, "HOME_COUNTRY": body.country})
-    if body.lat is not None:
-        await asyncio.to_thread(receiver_location.save, receiver_location.Place(lat=body.lat, lon=body.lon))
-    await asyncio.to_thread(settings_store.finish_setup, stats_db)
+    await asyncio.to_thread(_save_setup, body)
     _changed({"BEAST_HOST", "HOME_COUNTRY", "RECEIVER_PLACE"})
     return {"ok": True}

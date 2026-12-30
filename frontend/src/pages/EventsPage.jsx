@@ -80,7 +80,7 @@ function Timeline({ bins, selected, setSelected }) {
       {selected && <button onClick={() => setSelected(null)}>Show whole period</button>}
     </div>
     <div className={styles.bars} onMouseLeave={() => setHighlight(null)}>
-      {bins.map((bin, i) => <button key={bin.start} aria-label={title(bin)}
+      {bins.map((bin, i) => <button key={bin.key} aria-label={title(bin)}
         aria-pressed={bin.start === selected?.start} disabled={!bin.squawks && !bin.acas}
         onFocus={() => setHighlight(i)} onBlur={() => setHighlight(null)}
         onMouseEnter={() => setHighlight(i)}
@@ -276,8 +276,10 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
     setNow(Math.floor(Date.now() / 1000))
     setRefresh(n => n + 1)
   }
+  const reads = useRef([])
   useEffect(() => {
-    const update = () => { if (!document.hidden) reload() }
+    // Reading again would break off a read under way, and a slow one would then never end.
+    const update = () => { if (!document.hidden && !reads.current.some(read => read.waiting())) reload() }
     const timer = setInterval(update, 15000)
     document.addEventListener('visibilitychange', update)
     return () => {
@@ -297,9 +299,10 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
   const sq = useResource(valid ? '/api/squawks/events?' + range : null, { refresh, timeoutMs: 30000, load: readSquawks })
   const ac = useResource(valid ? '/api/acas/events?' + range : null, { refresh, timeoutMs: 30000, load: readAcas })
   const gps = useResource(valid ? '/api/gps/events?' + range : null, { refresh, timeoutMs: 30000 })
+  reads.current = [health, sq, ac, gps]
   const bins = useMemo(() => valid && sq.data && ac.data
     ? eventTimeline(sq.data, ac.data, start, end, MOST_BARS) : null, [sq.data, ac.data, start, end, valid])
-  const interval = selected && bins?.find(bin => bin.start === selected)
+  const interval = selected && bins?.find(bin => bin.key <= selected && selected < bin.end)
   const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
   const squawks = windowRows(sq.data)
   const acas = windowRows(ac.data)
@@ -331,9 +334,9 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
       </div>
       {bins && <Timeline bins={bins} selected={interval} setSelected={setSelected} />}
       {selected && !bins && <button onClick={() => setSelected(null)}>Show whole period</button>}
-      <History key={period + (interval?.start || "") + from + to + "sq"} kind="squawks" resource={sq} rows={squawks} filter={code} onFilter={setCode}
+      <History key={period + (interval?.key || "") + from + to + "sq"} kind="squawks" resource={sq} rows={squawks} filter={code} onFilter={setCode}
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
-      <History key={period + (interval?.start || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
+      <History key={period + (interval?.key || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
       <GpsEvents resource={gps} start={start} interval={interval} onSelectIcao={onSelectIcao} />
     </>}
