@@ -28,7 +28,7 @@ export function ReceptionByTraffic() {
     {!timed ? <p className={s.empty}>This needs positions from your receiver’s Beast output. Here they come from readsb.</p>
       : !shares.some(Number.isFinite) ? <p className={s.empty}>Not enough recorded yet. A quiet night and a busy day are needed to see the difference.</p>
       : <>
-        <ResponsiveContainer width="100%" height={280}>
+        <ResponsiveContainer width="100%" height={340}>
           <LineChart data={points} margin={{ top: 10, right: 18, bottom: 4, left: 0 }}>
             <CartesianGrid stroke={LINE} vertical={false}/>
             <XAxis dataKey="middle" type="number" tick={TICK} minTickGap={12}

@@ -59,8 +59,8 @@ export function useHistory(url, interval = 60000) {
   return { ...current, retry: () => { cache.delete(url); retry(n => n + 1) } }
 }
 
-export function Panel({ title, controls, resource, children, subtitle, className }) {
-  return <section className={className ? s.panel + ' ' + className : s.panel}>
+export function Panel({ title, controls, resource, children, subtitle }) {
+  return <section className={s.panel}>
     <header><h2>{title}</h2><div className={s.controls}>{controls}</div></header>
     {subtitle && <p>{subtitle}</p>}
     {resource?.error && <p role="alert">Could not update. <button onClick={resource.retry}>Retry</button></p>}

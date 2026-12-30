@@ -132,8 +132,7 @@
   .qualityStats dd { font-size: 13px; }
 }
 
-.wide { grid-column: 1 / -1; }
-.freshness { overflow-x: auto; margin-top: 10px; }
+.freshness { container-type: inline-size; overflow-x: auto; margin-top: 10px; }
 .freshness table { width: 100%; border-collapse: separate; border-spacing: 2px; }
 .freshness :is(th, td) { padding: 6px 10px; text-align: right; white-space: nowrap; }
 .freshness th { font-weight: 500; }
@@ -143,12 +142,13 @@
 .freshness .completeRow :is(th, td) { font-weight: 700; color: var(--text); }
 .freshness .few { color: var(--text-muted); opacity: .6; }
 .about summary { cursor: pointer; color: var(--accent); }
-@media (max-width: 590px) {
+/* By the room the table has: it shares a row on wide screens. */
+@container (max-width: 540px) {
   .freshness table { font-size: 11px; border-spacing: 1px; }
   .freshness :is(th, td) { padding: 6px 3px; white-space: normal; }
   .freshness small { display: block; font-size: 11px; }
 }
-@media (max-width: 360px) {
+@container (max-width: 300px) {
   .freshness table { border-spacing: 0 1px; }
   .freshness :is(th, td) { padding: 6px 1px; }
 }

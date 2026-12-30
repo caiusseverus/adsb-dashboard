@@ -5,7 +5,6 @@ import { MIN_SAMPLES, bandLabels, freshnessPoint, percentTicks } from '../../uti
 import { ResponsiveContainer, ComposedChart, Bar, Line, ReferenceLine, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
 import { Guard, Panel, Days, useHistory, palette, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
-import { ReceptionByTraffic } from './Reception'
 import SignalHeatmap from '../SignalHeatmap'
 import { ADSB, LINE, MLAT, TICK, TOOLTIP } from '../../utils/theme'
 import { fmtDateTime } from '../../utils/format'
@@ -110,11 +109,11 @@ export function Timeline({ readsb }) {
       {charts.map(([title, ...series]) => <div key={title}>
         <h3>{title}</h3>
         {recorded(points, series) ?
-          <ResponsiveContainer width="100%" height={series[0][0] === 'reports' ? 148 : 214}>
+          <ResponsiveContainer width="100%" height={214}>
             <ComposedChart syncId="rx-time" data={points} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
               <CartesianGrid stroke={LINE} vertical={false} />
               <XAxis dataKey="ts" tick={TICK} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
-              <YAxis tick={TICK} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : complete ? ['dataMin', 100] : [0, 'auto']}
+              <YAxis tick={TICK} width={48} tickFormatter={v => v >= 10000 ? v / 1000 + 'k' : v} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : complete ? ['dataMin', 100] : [0, 'auto']}
                 ticks={complete ? percentTicks(points.flatMap(p => series.map(([key]) => p[key]))) : undefined}/>
               {changes.map(p => <ReferenceLine key={p.ts} x={p.ts} stroke={palette[2]} strokeDasharray="4 3" />)}
               {quality ? <Tooltip filterNull={false} content={<QualityTip encoding={mode === 'encoding'}/>} />
@@ -190,7 +189,6 @@ const StaticDetails = memo(function StaticDetails() {
 
 export function Diagnostics({ snapshot }) {
   return <>
-    <Guard name="positions received by traffic"><ReceptionByTraffic/></Guard>
     <Guard name="traffic scatter"><TrafficScatter receiver={snapshot?.receiver}/></Guard>
     <StaticDetails/>
   </>

@@ -46,7 +46,7 @@ export function Completeness({ resource }) {
   const { recent, limits_s: limits, bands_nm: edges, position_only: positionOnly } = resource.data ?? {}
   const group = recent?.[others ? 'other' : 'adsb']
   const samples = group?.n.reduce((a, b) => a + b, 0)
-  return <Panel title="How complete is the aircraft data?" resource={resource} className={s.wide}
+  return <Panel title="How complete is the aircraft data?" resource={resource}
     subtitle={recent && utc(recent.start) + ' to ' + utc(recent.end) + ' UTC · about ' + fmt(samples / recent.samples)
       + ' aircraft at a time' + (recent.samples < recent.expected ? ' · Part of the time' : '')}
     controls={!positionOnly && <select aria-label="Aircraft" value={others ? 'other' : 'adsb'} onChange={e => setOthers(e.target.value === 'other')}>

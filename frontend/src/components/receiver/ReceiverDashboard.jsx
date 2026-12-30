@@ -5,6 +5,7 @@ import { Deferred, Guard, Panel, fmt, useHistory } from './Panels'
 import { Timeline, Daily, Diagnostics } from './History'
 import { Coverage, Aircraft } from './Coverage'
 import { Completeness } from './Completeness'
+import { ReceptionByTraffic } from './Reception'
 import { completeShare } from '../../utils/freshness'
 import s from './Receiver.module.css'
 
@@ -170,6 +171,7 @@ function Health({ r, connected, freshness }) {
       <Quality resource={quality} altitude/>
     </Panel>}
     <Completeness resource={freshness}/>
+    <Guard name="positions received by traffic"><ReceptionByTraffic/></Guard>
   </div>
 }
 

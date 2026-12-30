@@ -47,7 +47,7 @@ Receiver > History has the same figure under **Performance over time**, as **Com
 
 ## Positions received
 
-An aircraft in the air sends its position about twice a second, whether or not the frequency is free. **Positions received by traffic**, on Receiver > Now under **More charts**, shows how much of that reaches you with few and with many aircraft in the air, by distance. Receiver > History shows the same share over time, under **Performance over time**, **Complete data**.
+An aircraft in the air sends its position about twice a second, whether or not the frequency is free. **Positions received by traffic**, on Receiver > Now beside the table above, shows how much of that reaches you with few and with many aircraft in the air, by distance. Receiver > History shows the same share over time, under **Performance over time**, **Complete data**.
 
 The dashboard does not count every message for this. Every 10 seconds it looks at how many aircraft sent a position that arrived in the last 0.4 seconds, by the receiver's own clock. On recordings this came within about 3 percentage points of a real count.
 
