@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { Timeline } from '../components/receiver/History'
+import { BeforeAfter } from '../components/receiver/BeforeAfter'
 import { Guard } from '../components/receiver/Panels'
 import receiver from '../components/receiver/Receiver.module.css'
 import HourlyHeatmap from '../components/HourlyHeatmap'
@@ -36,6 +37,7 @@ function HistoryPage({ onReplay }) {
           now={now} onSelect={onSelect} onReplay={onReplay} />
       </div>
       <div className={receiver.historyTimeline}><Guard name="timelines"><Timeline /></Guard></div>
+      <div className={receiver.historyTimeline}><Guard name="before and after a change"><BeforeAfter /></Guard></div>
       <HourlyHeatmap onSelectTime={select} />
       <CalendarHeatmap onSelectTime={select} />
       <TrendChart />

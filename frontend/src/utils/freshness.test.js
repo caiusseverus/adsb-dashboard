@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints } from './freshness.js'
+import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints, changeSentence, comparisonPoints } from './freshness.js'
 
 const adsb = { n: [100, 10, 0, 40, 50], complete: [90, 5, 0, 20, 0], values: { position: { fresh: [95, 5, 0, 30, 0], age_s: 1.2 } } }
 
@@ -41,4 +41,16 @@ test('positions received are kept by distance, with gaps where nothing was recor
   assert.deepEqual(points.map(p => [p.middle, p.received0, p.received1]), [[30, 90, 80], [50, undefined, undefined], [70, undefined, undefined], [90, 60, null]])
   assert.deepEqual(trafficPoints(null), [])
   assert.deepEqual(trafficPoints({ step: 20, points: [] }), [])
+})
+
+test('a comparison is put in words only as far as it can be told', () => {
+  assert.equal(changeSentence({ before: 44.2, after: 52.1 }), 'More positions received after the change: 52% against 44%, at the same traffic.')
+  assert.equal(changeSentence({ before: 52, after: 47 }), 'Fewer positions received after the change: 47% against 52%, at the same traffic.')
+  assert.match(changeSentence({ before: 50.4, after: 54.4 }), /^No clear difference in positions received: 50% before, 54% after/)
+})
+
+test('both periods are drawn where both have a figure', () => {
+  const points = [[0, 90, null], [20, 80, 70], [60, 50, 40]].map(([aircraft, a, b]) => ({ aircraft, before: [a], after: [b] }))
+  assert.deepEqual(comparisonPoints({ step: 20, points }, 0).map(p => [p.middle, p.before, p.after]), [[30, 80, 70], [50, undefined, undefined], [70, 50, 40]])
+  assert.deepEqual(comparisonPoints({ step: 20, points: [] }, 0), [])
 })

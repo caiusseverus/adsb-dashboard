@@ -63,3 +63,15 @@ The dashboard does not count every message for this. Every 10 seconds it looks a
 In Beast mode, turn on **Read receiver figures from readsb** in Settings, under More settings, and check that the paths there can be read on the computer that runs the dashboard. With Docker, add the folders to `docker-compose.yml` as read-only volumes.
 
 The reader uses stats.json in READSB_JSON_DIR and the optional Airspy statistics file. Polling defaults to enabled in readsb and hybrid modes. Missing values display as dashes. The local signal percentiles use nonzero Beast amplitudes from accepted primary frames. The historical signal distribution in Detailed diagnostics covers aircraft with recorded positions and therefore samples a different population.
+
+## Before and after a change
+
+**Before and after a change**, on Receiver > History, shows whether a new gain, filter or antenna helped. Choose one of your notes (Receiver > Now, **Your notes**) or another time, and 1, 3, 7 or 14 days on each side.
+
+Traffic alone changes reception by more than most changes to a receiver do. So each group of 20 aircraft and each distance is compared with the same group on the other side, and counts equally on both. What only one side has is left out.
+
+- The main answer is the share of ADS-B positions received. On recordings of ordinary days from one station it differed by up to 5 percentage points at the same traffic, so a smaller difference is called not clear.
+- Complete data, range, signal and messages per aircraft are shown at the same traffic too, without an answer. Messages per aircraft also depends on how often radars ask.
+- Weather, interference or another change at the same time can also cause a difference.
+- The 10 minutes on either side of the change are left out. A period stops at your next note.
+- Both sides need at least an hour with a similar number of aircraft. Records go back 30 days, and it needs Beast input as the only source of positions.

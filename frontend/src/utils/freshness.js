@@ -50,3 +50,26 @@ export function trafficPoints(data) {
     return { ...p, aircraft, middle: aircraft + step / 2, ...Object.fromEntries((p?.received ?? []).map((v, k) => ['received' + k, v])) }
   })
 }
+
+/** Positions received differed by up to this many percentage points between ordinary days, at the same traffic. */
+export const CLEAR_POINTS = 5
+
+/** What a comparison of two periods says, in one line. */
+export function changeSentence({ before, after }) {
+  const [was, is] = [before, after].map(Math.round)  // so that the words fit the figures shown
+  return Math.abs(is - was) < CLEAR_POINTS ? `No clear difference in positions received: ${was}% before, ${is}% after, at the same traffic.`
+    : `${is > was ? 'More' : 'Fewer'} positions received after the change: ${is}% against ${was}%, at the same traffic.`
+}
+
+/** Both periods at one distance by number of aircraft. A step that only one of them has is kept empty. */
+export function comparisonPoints({ step, points }, band) {
+  const both = points.map(p => ({ aircraft: p.aircraft, before: p.before[band], after: p.after[band] }))
+    .filter(p => p.before != null && p.after != null)
+  if (!both.length) return []
+  const known = new Map(both.map(p => [p.aircraft, p]))
+  const first = both[0].aircraft
+  return Array.from({ length: (both.at(-1).aircraft - first) / step + 1 }, (_, i) => {
+    const aircraft = first + i * step
+    return { aircraft, middle: aircraft + step / 2, ...known.get(aircraft) }
+  })
+}

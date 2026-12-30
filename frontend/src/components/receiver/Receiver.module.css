@@ -22,6 +22,10 @@
   flex-wrap: wrap;
 }
 .status { margin-bottom: 12px; }
+.controls { min-width: 0; max-width: 100%; }
+.controls select { min-width: 0; }
+/* A long name in a choice must not widen the page: Safari counts the part that does not fit. */
+.long { min-width: 0; max-width: 100%; overflow: clip; overflow-clip-margin: 4px; }
 .right { margin-left: auto; }
 .healthy { color: #5fdbc0; }
 .warning { color: #f4ba63; }
@@ -141,6 +145,10 @@
 .freshness small { color: var(--text-muted); font-size: 12px; }
 .freshness .completeRow :is(th, td) { font-weight: 700; color: var(--text); }
 .freshness .few { color: var(--text-muted); opacity: .6; }
+.beforeAfter table { table-layout: fixed; }
+.beforeAfter th:first-child { width: 34%; white-space: normal; }
+.time { min-width: 12em; } /* old Safari shows an empty one as narrow as its text */
+.panel .answer { color: var(--text); font-size: 14px; font-weight: 600; }
 .about summary { cursor: pointer; color: var(--accent); }
 /* By the room the table has: it shares a row on wide screens. */
 @container (max-width: 540px) {
