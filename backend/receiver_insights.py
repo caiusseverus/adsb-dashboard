@@ -60,6 +60,22 @@ async def freshness_history(response: Response, hours: int = 24):
     return await page_queries.run(_at_now, _freshness_history, hours)
 
 
+def _reception(db, now: int, days: int) -> dict:
+    end = now // 60 * 60
+    with db._connect() as conn:
+        points = freshness.by_traffic(conn, end - days * _DAY, end)
+    return {"step": freshness.TRAFFIC_STEP, "bands_nm": freshness.BANDS_NM, "points": points,
+            "timed": config.INGEST_MODE == "beast"}  # in the others, places come from readsb's file
+
+
+@router.get("/reception")
+async def reception(response: Response, days: int = 7):
+    if days not in (1, 3, 7, 14, 30):
+        raise HTTPException(422, "Invalid traffic period")
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return await page_queries.run(_at_now, _reception, days)
+
+
 _QUALITY_COLUMNS = """
     , SUM(r.signal_measured) AS signal_measured, SUM(r.signal_missing) AS signal_missing,
       SUM(r.signal_zero) AS signal_zero, SUM(r.signal_max) AS signal_max,

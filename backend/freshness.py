@@ -3,6 +3,10 @@
 The tracker keeps when each value was last heard, so nothing is done per message. Every sample counts
 each airborne aircraft heard from in the last seconds once. Aircraft that send ADS-B are kept apart from the
 others, which never give a place of their own.
+
+It also tells how many of the places sent are received. In the air a place is sent about every half second, so the
+share of aircraft whose last one is at most JUST_S old, over the places sent in that time, is the share received.
+That age is taken on the receiver's clock: a feed can arrive in bunches, up to seconds late.
 """
 from __future__ import annotations
 
@@ -29,23 +33,33 @@ BANDS = len(BANDS_NM) + 2  # the last one: distance not known
 _AGES = (0.5, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20, 30, 45, 60)  # upper edges; older and never heard come after
 KEEP_DAYS = 30           # as far back as Receiver > History goes
 KEEP_TOTALS_DAYS = 365
-VERSION = 1
+VERSION = 2              # 1: without the places just received
+JUST_S = 0.4             # the shortest time between two places
+SENT_PER_S = 2
+TRAFFIC_STEP = 20        # aircraft
+MIN_TIMED = 100          # with fewer samples the share received says little
+MIN_TRAFFIC_MINUTES = 10
 _RECENT = 10             # minutes shown on Receiver > Now
 _CLOCK_STEP_S = 5
 
 
 class Group:
     """Counts of aircraft samples, by distance."""
-    __slots__ = ("n", "complete", "fresh", "ages")
+    __slots__ = ("n", "complete", "fresh", "ages", "timed", "just")
 
     def __init__(self):
         self.n = [0] * BANDS
         self.complete = [0] * BANDS
         self.fresh = [[0] * BANDS for _ in VALUES]
         self.ages = [[0] * (len(_AGES) + 1) for _ in VALUES]
+        self.timed = [0] * BANDS
+        self.just = [0] * BANDS
 
-    def add(self, band, ages):
+    def add(self, band, ages, since_place=None):
         self.n[band] += 1
+        if since_place is not None:
+            self.timed[band] += 1
+            self.just[band] += since_place <= JUST_S
         complete = True
         for i, (age, limit) in enumerate(zip(ages, LIMITS.values())):
             self.ages[i][len(_AGES) if age is None else bisect_left(_AGES, age)] += 1
@@ -56,7 +70,7 @@ class Group:
         self.complete[band] += complete
 
     def packed(self):
-        return [self.n, self.complete, self.fresh]
+        return [self.n, self.complete, self.fresh, self.timed, self.just]
 
 
 class Minute:
@@ -97,7 +111,8 @@ class Sampler:
         self._lock = Lock()
 
     def add(self, values, now, mono):
-        """``values``: for each aircraft whether it sends ADS-B, its distance or None, and its ages."""
+        """``values``: for each aircraft whether it sends ADS-B, its distance or None, its ages, and the
+        receiver's time since its last place or None."""
         ts = int(now) // 60 * 60
         if self._offset is not None and abs(now - mono - self._offset) > _CLOCK_STEP_S:
             self._open = None  # its samples belong to another time
@@ -109,8 +124,8 @@ class Sampler:
         if self._open is None:
             self._open = Minute(ts)
         self._open.samples += 1
-        for adsb, distance, ages in values:
-            self._open.groups[not adsb].add(band(distance), ages)
+        for adsb, distance, ages, since_place in values:
+            self._open.groups[not adsb].add(band(distance), ages, since_place)
 
     def close(self):
         minute, self._open = self._open, None
@@ -192,11 +207,34 @@ def history(conn: sqlite3.Connection, start: int, end: int, step: int) -> list[d
     """Counts of aircraft that send ADS-B, added up over each step. Steps without a recording have no counts."""
     points = [{"ts": ts, "minutes": 0} for ts in range(start, end, step)]
     for ts, blob in conn.execute(
-            "SELECT ts, counts FROM freshness_minutes WHERE ts >= ? AND ts < ? AND counts IS NOT NULL AND version = ?",
+            "SELECT ts, counts FROM freshness_minutes WHERE ts >= ? AND ts < ? AND counts IS NOT NULL AND version <= ?",
             (start, end, VERSION)):
-        n, complete, _ = msgpack.unpackb(blob)[0]
+        n, complete, _, *places = msgpack.unpackb(blob)[0]
         point = points[(ts - start) // step]
-        point["n"] = _sum((point["n"], n)) if point["minutes"] else n
-        point["complete"] = _sum((point["complete"], complete)) if point["minutes"] else complete
         point["minutes"] += 1
+        for name, counts in zip(("n", "complete", "timed", "just"), (n, complete, *places)):
+            point[name] = _sum((point[name], counts)) if name in point else counts
+    for point in points:
+        if "timed" in point:
+            point["received"] = received(point.pop("just"), point["timed"])
     return points
+
+
+def received(just, timed):
+    """Percentage of the places sent that were received, for each distance; None with too little to go on."""
+    return [round(min(100, 100 * j / n / (JUST_S * SENT_PER_S)), 1) if n >= MIN_TIMED else None
+            for j, n in zip(just[:-1], timed[:-1])]
+
+
+def by_traffic(conn: sqlite3.Connection, start: int, end: int) -> list[dict]:
+    """The share of places received against how many aircraft were in the air, all that were heard."""
+    steps = {}
+    for samples, blob in conn.execute(
+            "SELECT samples, counts FROM freshness_minutes WHERE ts >= ? AND ts < ? AND counts IS NOT NULL AND version = ?",
+            (start, end, VERSION)):
+        adsb, other = msgpack.unpackb(blob)
+        step = steps.setdefault(int((sum(adsb[0]) + sum(other[0])) / samples // TRAFFIC_STEP), [0, [0] * BANDS, [0] * BANDS])
+        step[0] += 1
+        step[1:] = _sum((step[1], adsb[3])), _sum((step[2], adsb[4]))
+    return [{"aircraft": i * TRAFFIC_STEP, "minutes": minutes, "timed": timed, "received": received(just, timed)}
+            for i, (minutes, timed, just) in sorted(steps.items()) if minutes >= MIN_TRAFFIC_MINUTES]

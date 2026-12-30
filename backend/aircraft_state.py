@@ -2323,6 +2323,7 @@ class AircraftState:
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
         self._beast_clock = BeastClock()
+        self._sampled_clock: _TimingRef | None = None  # where it was at the last freshness_values
         self._receiver_connection: int | None = None  # number of the one the last message came over
         # (receiver ticks, address) of replies to a question put to one aircraft, for the aircraft locator,
         # which empties it. None while there is no locator.
@@ -3293,11 +3294,24 @@ class AircraftState:
 
     def freshness_values(self, now: float, mono: float) -> list[tuple]:
         """For freshness.py, the airborne aircraft heard from just now: whether it sends ADS-B, its distance from a
-        recent place of its own, and the age of each value or None. The lock is held to copy the list only."""
+        recent place of its own, the age of each value or None, and the receiver's own time from that place to the
+        newest message, None if it was not timed. The lock is held to copy the list only."""
         with self._lock:
-            listed = [(ac, icao in self._adsb_sent) for icao, ac in self._aircraft.items()]
-        return [(adsb, *_heard_values(ac, now, mono)) for ac, adsb in listed
-                if _aircraft_age(ac, now, mono) <= freshness.HEARD_S and not _current(ac, "on_ground", now, mono)]
+            newest = self._beast_clock.newest()
+            listed = [(ac, icao in self._adsb_sent, ac._position_ref)
+                      for icao, ac in self._aircraft.items()]
+        if newest == self._sampled_clock:
+            newest = None  # nothing arrived since the last time: the same moment is not counted twice
+        else:
+            self._sampled_clock = newest
+        rows = []
+        for ac, adsb, placed in listed:
+            if _aircraft_age(ac, now, mono) > freshness.HEARD_S or _current(ac, "on_ground", now, mono):
+                continue
+            distance, ages = _heard_values(ac, now, mono)
+            since = _measurement_interval(newest, placed, None) if distance is not None else None
+            rows.append((adsb, distance, ages, since if since is not None and since <= freshness.PLACE_S else None))
+        return rows
 
     def get_snapshot(self, mode: str = "full") -> dict:
         now, mono = time.time(), time.monotonic()

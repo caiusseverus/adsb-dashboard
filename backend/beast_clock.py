@@ -48,7 +48,7 @@ TimingRef = tuple[int, int, int]
 
 
 def measurement_interval(current: TimingRef | None, previous: TimingRef | None,
-                          fallback_s: float) -> float:
+                          fallback_s: float | None) -> float | None:
     if current is not None and previous is not None and current[0] == previous[0]:
         return (current[2] - previous[2]) / TICKS_PER_S
     return fallback_s
@@ -72,6 +72,10 @@ class BeastClock:
         self._local_ticks = 0
         self._lead = 0  # furthest the counter has been ahead of local time
         self._max_late = _MAX_LATE_TICKS
+
+    def newest(self) -> TimingRef:
+        """The latest time read. The feed can be late: against this, a message's age is not."""
+        return self.epoch, self._ticks // TICKS_PER_US, self._ticks
 
     def reconnected(self) -> None:
         """The next message comes over a new connection to the receiver."""
