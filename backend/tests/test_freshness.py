@@ -14,7 +14,8 @@ import config
 import freshness
 from db import StatsDB
 from freshness import BANDS, LIMITS, VALUES, Sampler
-from receiver_insights import _comparison, _freshness_history, _reception, _reference, _timeline, compare_reception
+from receiver_insights import (_comparison, _freshness_history, _periods, _reception, _reference, _timeline, compare_periods,
+                               compare_reception)
 from tests.test_live_values_expire import KEY, TICKS, Receiver, _fly, airborne, all_call, identity_reply, squitter
 
 NOW = 1_790_000_040.0  # on a whole minute
@@ -497,3 +498,22 @@ def test_times_that_cannot_be_compared(at, days):
     with pytest.raises(HTTPException) as refused:
         asyncio.run(compare_reception(Response(), int(time.time()) + at, days))
     assert refused.value.status_code == 422
+
+
+def test_any_two_periods(db):
+    now, a, b, c = int(NOW), int(NOW) - 9 * DAY, int(NOW) - 6 * DAY, int(NOW) - 3 * DAY
+    period(db, a, 70, 60, 36), period(db, b, 70, 60, 0), period(db, c, 70, 60, 12)   # 75 %, 0 % and 25 %
+    # What lies between them does not count, whichever comes first.
+    answer = _periods(db, now, (a, a + DAY), (c, 0))
+    assert answer["overall"] == {"before": 75, "after": 25} and answer["after"]["end"] == now // 60 * 60
+    assert _periods(db, now, (c, 0), (a, a + DAY))["overall"] == {"before": 25, "after": 75}
+    assert _periods(db, now, (0, b), (c, 0))["before"] == {"start": now - 30 * DAY, "end": b, "minutes": 70}
+    assert _periods(db, now, (a + 30, a + 95), (c, 0))["before"] == {"start": a + 60, "end": a + 60, "minutes": 0}
+
+
+@pytest.mark.parametrize("periods, words", [
+    ((-5, -6, -3, -2), "end after"), ((-5, -3, -4, -2), "overlap"), ((-3, 0, -5, -2), "overlap"), ((-40, -31, -3, -2), "30 days")])
+def test_periods_that_cannot_be_compared(periods, words):
+    start1, end1, start2, end2 = (d and int(time.time()) + d * DAY for d in periods)
+    with pytest.raises(HTTPException, match=words):
+        asyncio.run(compare_periods(Response(), start1, start2, end1, end2))

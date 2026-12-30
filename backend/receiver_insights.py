@@ -90,12 +90,40 @@ def _comparison(db, now: int, at: int, days: int) -> dict:
         # Whole minutes only.
         before = (-(-(earlier["ts"] + _CHANGE_S if earlier else first) // 60) * 60, (at - _CHANGE_S) // 60 * 60)
         after = (-(-(at + _CHANGE_S) // 60) * 60, (later["ts"] - _CHANGE_S if later else last) // 60 * 60)
-        result = freshness.compare(conn, before, after)
+        result = _compared(conn, before, after)
+    result["before"]["note"], result["after"]["note"] = earlier, later
+    return {"at": at, **result}
+
+
+def _compared(conn, before, after) -> dict:
+    result = freshness.compare(conn, before, after)
     minutes = result.pop("minutes")
-    return {"at": at, "step": freshness.TRAFFIC_STEP, "bands_nm": freshness.BANDS_NM, "timed": config.INGEST_MODE == "beast",
-            **{side: {"start": start, "end": max(start, end), "minutes": n, "note": note}
-               for side, (start, end), n, note in zip(("before", "after"), (before, after), minutes, (earlier, later))},
+    return {"step": freshness.TRAFFIC_STEP, "bands_nm": freshness.BANDS_NM, "timed": config.INGEST_MODE == "beast",
+            **{side: {"start": start, "end": max(start, end), "minutes": n}
+               for side, (start, end), n in zip(("before", "after"), (before, after), minutes)},
             **result}
+
+
+def _periods(db, now: int, first: tuple[int, int], second: tuple[int, int]) -> dict:
+    """Any two periods, in either order; the first is called before. Whole minutes only."""
+    kept = now - freshness.KEEP_DAYS * _DAY
+    with db._connect() as conn:
+        return _compared(conn, *((-(-max(start, kept) // 60) * 60, min(end or now, now) // 60 * 60) for start, end in (first, second)))
+
+
+@router.get("/reception/periods")
+async def compare_periods(response: Response, start1: int, start2: int, end1: int = 0, end2: int = 0):
+    """Without an end, a period goes on until now. A start before the records means from their beginning."""
+    now = int(time.time())
+    first, second = ((start, end or now) for start, end in ((start1, end1), (start2, end2)))
+    if any(end <= start for start, end in (first, second)):
+        raise HTTPException(422, "A period must end after it starts.")
+    if any(end <= now - freshness.KEEP_DAYS * _DAY for _, end in (first, second)):
+        raise HTTPException(422, f"Choose periods in the last {freshness.KEEP_DAYS} days.")
+    if first[0] < second[1] and second[0] < first[1]:
+        raise HTTPException(422, "The periods overlap.")
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return await page_queries.run(_at_now, _periods, (start1, end1), (start2, end2))
 
 
 @router.get("/reception/compare")
