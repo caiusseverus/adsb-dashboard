@@ -361,8 +361,8 @@ TRAIL = 60
 CHECKS_KEPT_S = 3600
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
-MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
-MLAT_TIME_S = 1.1         # nine in ten are within this of that time, so an MLAT position is as uncertain as the way flown in it
+MLAT_LATE_S = 1.6         # an MLAT position reaches us this long after its time: from 13 aircraft, 30 Dec 2026
+MLAT_TIME_S = 1.5         # about nine in ten are within this of that time, so an MLAT position is as uncertain as the way flown in it
 FT_KM = 0.3048e-3
 
 

@@ -139,7 +139,7 @@ export default function LocaliseAccuracy({ receiver }) {
             : 'No checks for this selection.'}
           {' '}{data.source === 'adsb'
             ? 'Aircraft being checked are held back from calibrating the radars.'
-            : 'Includes MLAT’s own error. An MLAT position can be about a second out in time, which counts as part of the estimated error.'}
+            : 'Includes MLAT’s own error. An MLAT position can be 1.5 seconds out in time, which counts as part of the estimated error.'}
         </p>
         <div className={styles.work}>
           <AccuracyMap receiver={receiver} cells={data.cells} measure={measure} />
