@@ -38,7 +38,7 @@ from frame_queue import FrameQueue
 from radar_queue import put_events
 from receiver_metrics import percentile
 from aircraft_state import (
-    AircraftState, msg_timings,
+    AircraftState, mlat_delays, msg_timings,
     get_latency_waveforms as _get_latency_waveforms,
     push_timings as _push_timings_store,
     record_push_perf_sample as _record_push_perf_sample,
@@ -1237,6 +1237,7 @@ async def _db_writer_cycle(last_day: str) -> str:
     await _db_step("receiver_minutes", _write_receiver_minutes)
     if config.COMMB_DIAGNOSTICS:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb)
+    await _db_step("mlat_delays", mlat_delays.save, stats_db.save_mlat_delays)
     await _save_locate_checks()
 
     # Periodic WAL checkpoint — keeps the WAL file small between restarts.
@@ -2278,6 +2279,10 @@ async def lifespan(app: FastAPI):
         code_models.load(await asyncio.to_thread(stats_db.load_radar_iids))
     except Exception:
         log.exception("Radar: failed to load persisted IID models")
+    try:
+        mlat_delays.restore(await asyncio.to_thread(stats_db.load_mlat_delays))
+    except Exception:
+        log.exception("The MLAT networks' delays could not be read; they are learned again")
     await _load_radars()
 
     _bg_tasks: list[asyncio.Task] = []

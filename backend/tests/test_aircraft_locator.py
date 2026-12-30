@@ -144,21 +144,21 @@ def test_a_place_is_compared_with_mlat_once_mlat_has_passed_it(locator, monkeypa
     monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
     monkeypatch.setattr("radar.aircraft_locator.time.time", lambda: clock[0])
     lat, lon = SKY[HIDDEN]
-    say.update(pos_source="mlat", mlat=True, pos_confident=True, lat=lat - 0.01, lon=lon, last_pos_age=12.0)
+    say.update(pos_source="mlat", mlat=True, pos_confident=True, lat=lat - 0.01, lon=lon, last_pos_age=6.0)
     locator.cycle()
     (row,) = locator.aircraft()
     assert row["place"] and row["trail"][0]["known"] is None  # MLAT's newest position is older than the place
     assert locator.status()["mlat_check"]["all"]["n"] == 0
-    say.update(lat=lat + 0.03, last_pos_age=0.0)
+    say.update(lat=lat + 0.01, last_pos_age=0.0)
     ago = clock[0] - row["place"]["ts"]
     locator.cycle()
     known = locator.aircraft()[0]["trail"][0]["known"]
-    assert known["lat"] == pytest.approx(lat - 0.01 + 0.04 * (12 + MLAT_LATE_S - ago) / 12, abs=1e-6)
+    assert known["lat"] == pytest.approx(lat - 0.01 + 0.02 * (6 + MLAT_LATE_S - ago) / 6, abs=1e-6)
     assert known["source"] == "mlat" and known["off_km"] == pytest.approx(
         km((row["place"]["lat"], row["place"]["lon"]), (known["lat"], known["lon"])))
     locator.cycle()
     assert locator.status()["mlat_check"]["all"]["n"] == 1  # each place once
-    assert known["error_km"] == pytest.approx(MLAT_TIME_S * 0.04 * 111.2 / 12, rel=0.01)  # the way flown in that time
+    assert known["error_km"] == pytest.approx(MLAT_TIME_S * 0.02 * 111.2 / 6, rel=0.01)  # the way flown in that time
 
 
 def test_mlat_is_allowed_its_timing_when_a_place_is_judged_by_it(locator):
@@ -180,7 +180,7 @@ def test_no_comparison_across_a_long_mlat_gap(locator, monkeypatch):
     live, say = locator._aircraft.get_aircraft_live, {}
     monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
     lat, lon = SKY[HIDDEN]
-    for age in (30.0, 0.0):
+    for age in (8.0, 0.0):
         say.update(pos_source="mlat", mlat=True, pos_confident=True, lat=lat, lon=lon, last_pos_age=age)
         locator.cycle()
     assert locator.aircraft()[0]["trail"][0]["known"] is None
@@ -222,7 +222,7 @@ def test_a_place_with_mlat_is_recorded_once_mlat_has_passed_it(locator, minutes,
     locator.cycle()
     minutes[0] += 60
     locator._rows[HIDDEN]["trail"].clear()  # as if found just now
-    age = 12.0
+    age = 6.0
     locator.cycle()
     assert "mlat" not in {r["source"] for r in saved(locator)}
     age = 0.0

@@ -1157,6 +1157,8 @@ class _MlatDelays:
     def __init__(self):
         self._seen: dict[str, OrderedDict[str, float]] = {}
         self._delay: dict[str, float] = {}
+        self._learned: dict[str, float] = {}  # when
+        self._saved: dict[str, tuple[float, float]] = {}
 
     def learn(self, source: str, icao: str, delay: float) -> None:
         seen = self._seen.setdefault(source, OrderedDict())
@@ -1171,17 +1173,34 @@ class _MlatDelays:
                 least = _MLAT_DELAY_KEEP_S
             middle = statistics.median(seen.values())
             self._delay[source] = min(middle, largest) if middle >= least else 0.0
+            self._learned[source] = time.time()
 
     def of(self, source: str) -> float:
         """Seconds to take off the arrival time of this network's fixes."""
         return self._delay.get(source, 0.0)
 
+    def restore(self, saved: dict[str, tuple[float, float]]) -> None:
+        """Start from the delays (seconds, when learned) of before a restart, until enough aircraft give newer ones."""
+        for source, (delay, when) in saved.items():
+            self._delay[source], self._learned[source] = delay, when
+        self._saved = dict(saved)
+
+    def save(self, save) -> None:
+        """Hand save the delays that have changed, or that were last saved over an hour before they were learned again."""
+        known = {source: (self.of(source), when) for source, when in list(self._learned.items())}
+        due = {source: (delay, when) for source, (delay, when) in known.items()
+               if source not in self._saved or abs(delay - self._saved[source][0]) >= 0.1
+               or when - self._saved[source][1] >= 3600}
+        if due:
+            save(due)
+            self._saved.update(due)
+
     def clear(self) -> None:
-        self._seen.clear()
-        self._delay.clear()
+        for known in (self._seen, self._delay, self._learned, self._saved):
+            known.clear()
 
 
-_mlat_delays = _MlatDelays()
+mlat_delays = _MlatDelays()
 
 
 def _update_quality_score(ac: "Aircraft", source: str) -> None:
@@ -1271,7 +1290,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, arrive
         ac.mlat_fix_counts[source]     = 0
         ac.mlat_quality_scores[source] = 1.0
 
-    delay    = _mlat_delays.of(source)
+    delay    = mlat_delays.of(source)
     _retime_mlat_source(ac, source, delay)
     buf      = ac.mlat_fixes[source]
     prev_ts  = ac.mlat_last_fix_ts.get(source)
@@ -1322,7 +1341,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, arrive
         _record_peer_residual(ac, source, lat, lon, arrived)
         offsets = ac.mlat_peer_offsets.get(source, ())
         if len(offsets) >= _MLAT_DELAY_OFFSETS:
-            _mlat_delays.learn(source, ac.icao, _peer_score(offsets)[0])
+            mlat_delays.learn(source, ac.icao, _peer_score(offsets)[0])
     _update_quality_score(ac, source)
 
     # Evict sources that have been silent for too long to prevent dict growth

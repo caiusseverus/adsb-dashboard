@@ -29,6 +29,7 @@ import pre_update
 import startup_phase
 import enrichment as _enrichment
 import gps_record
+import mlat_delay_record
 import wind_record
 from event_state import SAME_EMERGENCY_S
 from radar import (fit_comparison, locate_record, pair_place, pair_place_record, pulse_place, pulse_place_record,
@@ -494,6 +495,7 @@ class StatsDB:
             wind_record.ensure_schema(conn)
             gps_record.ensure_schema(conn)
             commb_store.ensure_schema(conn)
+            mlat_delay_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} {'INTEGER' if name in QUALITY_METRICS else 'REAL'}"
                                 for name in _RECEIVER_COLUMNS)
@@ -4721,6 +4723,13 @@ class StatsDB:
 
     def gps_events(self, start: float, end: float) -> tuple[int | None, list[dict]]:
         return gps_record.events(self._connect(), start, end)
+
+    def save_mlat_delays(self, delays: dict[str, tuple[float, float]]) -> None:
+        with self._connect() as conn:
+            mlat_delay_record.save(conn, delays)
+
+    def load_mlat_delays(self) -> dict[str, tuple[float, float]]:
+        return mlat_delay_record.load(self._connect())
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)
