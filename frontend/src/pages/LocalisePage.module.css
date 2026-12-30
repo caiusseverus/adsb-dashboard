@@ -164,7 +164,7 @@
   font-size: 1.2rem;
 }
 
-.quality { margin-top: 0.2rem; color: var(--text); }
+.quality { margin-top: 0.4rem; color: var(--text); }
 .reason { margin-top: 0.3rem; color: var(--warn); }
 
 .actions {

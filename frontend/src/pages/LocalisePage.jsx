@@ -16,6 +16,7 @@ import {
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
+import { formatOperator } from '../utils/formatOperator'
 import { icaoAddress } from '../utils/address'
 import { BG, INSET, SELECT, TEXT } from '../utils/theme'
 
@@ -294,11 +295,14 @@ function MeasuredErrors({ label, check, children }) {
   )
 }
 
-function Detail({ row, detail, failed, radarName, onOpen, onBack, now, follow, setFollow, radars, setRadars }) {
+// known: what the live list says of the aircraft, or null.
+function Detail({ row, known, detail, failed, radarName, onOpen, onBack, now, follow, setFollow, radars, setRadars }) {
   const { place } = row
   const current = isPlaced(row)
   const compared = lastCompared(row)
   const height = describeAltitude(row, now)
+  const model = known?.type_desc || known?.type_full_name
+  const type = model && row.type_code ? `${model} (${row.type_code})` : model || row.type_code
   const evidence = detail ? radarEvidence(detail, radarName) : []
   return (
     <section className={styles.detail} aria-label={`Details for ${nameOf(row)}`}>
@@ -306,8 +310,10 @@ function Detail({ row, detail, failed, radarName, onOpen, onBack, now, follow, s
       <header>
         <Symbol place={place} grade={place?.grade} />
         <h2>{nameOf(row)}</h2>
-        <span>{aboutOf(row)}</span>
+        <span>{[known?.registration !== nameOf(row) && known?.registration, row.military && 'military'].filter(Boolean).join(', ')}</span>
       </header>
+      {type && <p>{type}</p>}
+      {known?.operator && <p>{formatOperator(known.operator)}</p>}
       {failed && detail && <p className={styles.notice} role="status">Not updating. Retrying.</p>}
       {current
         ? <p className={styles.quality}><Quality row={row} now={now} /></p>
@@ -427,7 +433,7 @@ function RecentChecks({ checks, onSelect }) {
   )
 }
 
-export default function LocalisePage({ onSelectIcao }) {
+export default function LocalisePage({ live, onSelectIcao }) {
   const { status, aircraft, checks, failed, loadedAt } = useSyncExternalStore(store.subscribe, store.current)
   const { radars } = useRadarTracks()
   const [selected, setSelected] = useUrlState('aircraft', null, icaoAddress)
@@ -452,6 +458,10 @@ export default function LocalisePage({ onSelectIcao }) {
   const rows = useMemo(() => sortAircraft(aircraft ?? []), [aircraft])
   const listed = rows.find(r => r.icao === selected)
   // A check leaves the list after two minutes; what was read of it stays until it is closed.
+  // Kept while it is chosen: the live list may let go of an aircraft before this page does.
+  const lastKnown = useRef(null)
+  lastKnown.current = live?.find(r => r.icao === selected) ?? lastKnown.current
+  const known = lastKnown.current?.icao === selected ? lastKnown.current : null
   const row = listed ?? checks?.find(r => r.icao === selected)
     ?? (latest?.icao === selected && latest.why === 'check' ? latest : undefined)
   // What an accuracy check rested on says nothing about the same aircraft once it is placed for real.
@@ -545,7 +555,7 @@ export default function LocalisePage({ onSelectIcao }) {
           </div>
           <div ref={panel} className={styles.panel} onScroll={row ? undefined : e => { listScroll.current = e.currentTarget.scrollTop }}>
             {row
-              ? <Detail row={row} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onBack={back} now={now}
+              ? <Detail row={row} known={known} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onBack={back} now={now}
                   follow={follow} setFollow={setFollow} radars={radarLines} setRadars={setRadarLines} />
               : <section aria-label="Aircraft">
                   {located.length > 0 ? list(located)

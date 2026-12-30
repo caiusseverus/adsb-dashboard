@@ -351,7 +351,7 @@ export default function App() {
           {tab === 'tools' && <DebugToolsPage />}
         </>}
         {tab === 'radar' && <RadarPage debugMode={!!debugMode} localise={localiseOn} />}
-        {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
+        {tab === 'localise' && <LocalisePage live={snapshot?.aircraft} onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
         {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} onReceiver={setReceiverPos} onSettings={() => setSetupRound(round => round + 1)} />}
       </Suspense>}
