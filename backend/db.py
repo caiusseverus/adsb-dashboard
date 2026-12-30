@@ -57,11 +57,16 @@ _HEATMAP_OPTIONS_MAX_AGE_S = 3600
 _COVERAGE_BY_AIRCRAFT = "CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts ON coverage_samples(icao, ts)"
 _FLOW_BLOCK_ROWS = 50_000
 _FLOW_COLUMNS = 1 << 20  # more than the cells in a full circle of longitude at any grid size offered
+QUALITY_METRICS = (
+    "signal_measured", "signal_missing", "signal_zero", "signal_max",
+    "signal_levels", "signal_dominant", "alt25", "alt100",
+)
 RECEIVER_METRICS = (
     "msgs", "aircraft", "per_aircraft", "signal", "position", "mlat",
     "df17", "df11", "df4", "df5", "df18", "df20", "df21", "df0", "df16", "df24",
     "noise", "drops", "range", "weak", "rejected", "p90", "strong_pct", "fresh_adsb", "fresh_mlat",
 )
+_RECEIVER_COLUMNS = RECEIVER_METRICS + QUALITY_METRICS
 
 # The two event tables predate lifecycle tracking. Keep old IDs (and URLs)
 # intact and mark old rows as legacy rather than guessing their outcome.
@@ -490,8 +495,13 @@ class StatsDB:
             gps_record.ensure_schema(conn)
             commb_store.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
-            columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
+            columns = ", ".join(f"{name} {'INTEGER' if name in QUALITY_METRICS else 'REAL'}"
+                                for name in _RECEIVER_COLUMNS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
+            existing = {r[1] for r in conn.execute("PRAGMA table_info(receiver_minutes)")}
+            for name in QUALITY_METRICS:
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE receiver_minutes ADD COLUMN {name} INTEGER")
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS receiver_annotations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1132,12 +1142,12 @@ class StatsDB:
         """Store completed UTC minutes. A missing measurement stays NULL, including at restart."""
         if not samples:
             return
-        columns = ", ".join(RECEIVER_METRICS)
-        placeholders = ", ".join("?" for _ in RECEIVER_METRICS)
+        columns = ", ".join(_RECEIVER_COLUMNS)
+        placeholders = ", ".join("?" for _ in _RECEIVER_COLUMNS)
         with self._connect() as conn:
             conn.executemany(
                 f"INSERT OR REPLACE INTO receiver_minutes (ts, {columns}) VALUES (?, {placeholders})",
-                [(row["ts"], *(row.get(k) for k in RECEIVER_METRICS)) for row in samples],
+                [(row["ts"], *(row.get(k) for k in _RECEIVER_COLUMNS)) for row in samples],
             )
 
     def write_readsb_stats(self, ts: int, stats: dict) -> bool:

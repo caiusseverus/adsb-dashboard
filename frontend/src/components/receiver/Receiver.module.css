@@ -111,3 +111,23 @@
 
 :global(:root[data-look='classic']) .summary { gap: 1px; overflow: hidden; background: var(--line); border: 1px solid var(--line); border-radius: 8px; }
 :global(:root[data-look='classic']) .summary > div { padding: 12px 15px; background: var(--surface); border-left: 0; }
+
+.quality { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 14px; line-height: 1.45; }
+.quality summary { cursor: pointer; color: var(--accent); }
+.qualityStats { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin: 10px 0; }
+.qualityStats dd { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+.quality table { border-collapse: collapse; width: 100%; margin: 10px 0; }
+.quality :is(th,td) { padding: 5px 0; text-align: right; border-bottom: 1px solid var(--line); }
+.quality th:first-child { text-align: left; }
+.histogram { position: relative; margin: 8px 2px; }
+.histogram svg { width: 100%; height: 100px; display: block; background: var(--inset); border-inline: 1px solid #f1b953; }
+.histogram output { display: block; height: 24px; color: var(--text); }
+.histogram input { position: absolute; top: 24px; left: 0; margin: 0; width: 100%; height: 100px; opacity: 0; cursor: crosshair; }
+.histogram:focus-within svg { outline: 2px solid var(--accent); outline-offset: 2px; }
+.historyTimeline { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.historyTimeline h2 { font-size: 14px; color: var(--text); }
+.historyTimeline h3 { font-size: 12px; color: var(--text); }
+@media (max-width: 590px) {
+  .qualityStats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .qualityStats dd { font-size: 13px; }
+}

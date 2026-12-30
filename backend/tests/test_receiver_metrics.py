@@ -164,3 +164,67 @@ def test_late_hardware_and_airspy_counts_are_safe_for_websocket(clock, monkeypat
     payload = json.loads(main._json_dumps(receiver.get_snapshot()))
     assert payload["receiver"]["stats"]["age_s"] == 20
     assert readsb_stats.get_latest()["airspy_df_counts"][17] == 27
+
+
+def test_quality_partial_minute_and_source_boundaries(clock, monkeypatch):
+    clock[0] += 40
+    receiver = state.AircraftState()
+    assert receiver.receiver.completed_quality is None
+    receiver.process_messages_batch([
+        (frame(), None), (frame(255), None), (frame(0), None), ({"raw": b"bad"}, None),
+        (frame(200, state._MLAT_TS_MARKER), None), (frame(200, state._UAT_TS_MARKER), None),
+        (frame(200), "network"),
+    ])
+    clock[0] = 1260
+    snapshot = receiver.get_snapshot()
+    assert snapshot["receiver"]["signal_samples"] == 2
+    assert "bins" not in snapshot["receiver"]
+    q = receiver.receiver.completed_quality
+    assert q["elapsed"] == 20 and q["ts"] == 1200
+    assert q["signal_measured"] == q["signal_levels"] == sum(q["bins"]) == 3
+    assert q["signal_missing"] == q["signal_zero"] == q["signal_max"] == 1
+    receiver.process_message(frame(25))
+    assert q["bins"][25] == 1
+    receiver._align_chart_wall(1260, 1, 1260)
+    receiver._align_chart_wall(1201, 2, 1201)
+    assert receiver.receiver.completed_quality is None
+    assert not any(receiver.receiver.quality.bins)
+    clock[0] = 1260
+    receiver.get_snapshot()
+    assert receiver.receiver.completed_quality is None  # repeated minute
+    monkeypatch.setattr(config, "INGEST_MODE", "readsb")
+    clock[0] += 60
+    receiver.get_snapshot()
+    assert not receiver.receiver.completed_quality["available"]
+    assert "signal_measured" not in receiver.receiver_minutes(1200)[0]
+
+
+@pytest.mark.parametrize("values, measured, levels, peak", [
+    ([None, -1, 256, True, "3", 2.5], 0, 0, 0),
+    ([0]*4, 4, 1, 4), ([255]*4, 4, 1, 4), ([7]*4, 4, 1, 4),
+    ([2, 6, 10, 14, 14], 5, 4, 2),
+])
+def test_quality_counts_rejections(clock, values, measured, levels, peak):
+    receiver = state.AircraftState()
+    receiver.process_messages_batch([({"raw": b"bad", "signal": v}, None) for v in values])
+    clock[0] += 60
+    receiver.get_snapshot()
+    q = receiver.receiver.completed_quality
+    assert q["signal_missing"] == len(values) - measured
+    assert (q["signal_measured"], q["signal_levels"], q["signal_dominant"]) == (measured, levels, peak)
+
+
+def test_quality_suspension_gap_and_native_unavailable(clock, monkeypatch):
+    monkeypatch.setattr(state, "_NATIVE_DECODE", False)
+    monkeypatch.setattr(config, "INGEST_MODE", "hybrid")
+    receiver = state.AircraftState()
+    receiver.process_message(frame())
+    clock[0] = 5000
+    receiver.process_message(frame(0))
+    assert receiver.receiver.completed_quality is None
+    assert all("signal_measured" not in m for m in receiver.receiver_minutes(0))
+    clock[0] = 5040
+    receiver.get_snapshot()
+    q = receiver.receiver.completed_quality
+    assert q["elapsed"] == 40 and q["signal_measured"] == q["signal_zero"] == 1
+    assert not q["altitude_available"] and q["alt100"] is None and q["formats"] is None

@@ -120,8 +120,58 @@ def window_metrics(seconds: list[Second]) -> dict:
     }
 
 
+@dataclass(slots=True)
+class QualityMinute:
+    bins: list[int] = field(default_factory=lambda: [0] * 256)
+    missing: int = 0
+    # Each row holds 25 ft, then 100 ft reports.
+    formats: dict[int, list[int]] = field(default_factory=lambda: {
+        df: [0, 0] for df in (0, 4, 16, 17, 20)
+    })
+    absent: int = 0
+    metres: int = 0
+    invalid: int = 0
+    repaired: int = 0
+
+    def altitude(self, df, raw, decoded):
+        if df == 17:
+            tc = raw[4] >> 3
+            if tc and not 9 <= tc <= 18:
+                return
+            if not (raw[5] or raw[6] & 0xf0):
+                self.absent += 1
+                return
+            q = raw[5] & 1
+        elif df in (0, 4, 16, 20):
+            if raw[3] & 0x40:
+                self.metres += 1
+                return
+            if not (raw[3] or raw[2] & 0x1f):
+                self.absent += 1
+                return
+            q = raw[3] & 0x10
+        else:
+            return
+        if "baro_alt" in decoded:
+            self.formats[df][not q] += 1
+        else:
+            self.invalid += 1
+
+    def summary(self, native):
+        bins = self.bins
+        return {
+            "signal_measured": sum(bins), "signal_missing": self.missing,
+            "signal_zero": bins[0], "signal_max": bins[255],
+            "signal_levels": 256 - bins.count(0), "signal_dominant": max(bins),
+            "alt25": sum(pair[0] for pair in self.formats.values()) if native else None,
+            "alt100": sum(pair[1] for pair in self.formats.values()) if native else None,
+        }
+
+
 class ReceiverMetrics:
-    def __init__(self, commb_supported=False):
+    def __init__(self, commb_supported=False, native=False):
+        self.native = native
+        self.reset_quality()
         self.commb = CommBMetrics(commb_supported)
         self.current = Second()
         self.seconds = deque(maxlen=60)
@@ -129,6 +179,11 @@ class ReceiverMetrics:
         self.last_message = None
         self.drops = 0
         self._previous_drops = 0
+
+    def reset_quality(self, since=0):
+        self._quality_since = since
+        self.quality = QualityMinute()
+        self.completed_quality = None
 
     def close_second(self):
         self.seconds.append(self.current)
@@ -160,4 +215,22 @@ class ReceiverMetrics:
             self._previous_drops = self.drops
             for df in (0, 4, 5, 11, 16, 17, 18, 20, 21, 24):
                 row[f"df{df}"] = sample["df_counts"].get(str(df), 0) / elapsed
+        quality = self.quality
+        self.quality = QualityMinute()
+        # After a long suspension the rate chart backfills empty seconds.
+        # They provide no evidence of signal or altitude coverage.
+        if ts + 60 <= self._quality_since:
+            self.minutes.append(row)
+            return
+        elapsed = min(elapsed, ts + 60 - self._quality_since)
+        summary = quality.summary(self.native) if local is not None else {}
+        row.update(summary)
+        self.completed_quality = {
+            "ts": ts, "elapsed": elapsed, "mode": config.INGEST_MODE,
+            "available": local is not None, "altitude_available": local is not None and self.native,
+            **summary, "bins": quality.bins if local is not None else None,
+            "formats": quality.formats if local is not None and self.native else None,
+            "skipped": {k: getattr(quality, k) for k in ("absent", "metres", "invalid", "repaired")}
+                       if local is not None and self.native else None,
+        }
         self.minutes.append(row)

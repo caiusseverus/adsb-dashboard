@@ -1,5 +1,7 @@
 import { memo } from 'react'
-import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
+import { percent, qualityPoint } from '../../utils/receiverQuality'
+import { useVisibleHistory } from './Quality'
+import { ResponsiveContainer, ComposedChart, Bar, Line, ReferenceLine, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
 import { Guard, Panel, Days, useHistory, palette, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
 import SignalHeatmap from '../SignalHeatmap'
@@ -17,6 +19,14 @@ const groups = {
     ['Signal · dBFS', ['weak', 'Weakest 10%'], ['signal', 'Typical'], ['p90', 'Strongest 10%'], ['noise', 'Noise']],
     ['Too strong · %', ['strong_pct', '−3 dBFS or more']],
   ],
+  metadata: [
+    ['Signal bytes · %', ['zero', 'Byte 0'], ['maximum', 'Byte 255'], ['missing', 'Missing / invalid']],
+    ['Mean levels per measured minute', ['signal_levels', 'Levels used']],
+  ],
+  encoding: [
+    ['100 ft share · %', ['gillham', 'Gillham']],
+    ['Classified reports', ['reports', 'Reports']],
+  ],
   range: [
     ['Range (95%) · nm', ['range', 'Range']],
     ['Messages/s per aircraft', ['per_aircraft', 'Rate']],
@@ -30,24 +40,49 @@ const groups = {
 // ADS-B and MLAT keep the colours they have everywhere else.
 const SOURCE = { fresh_adsb: ADSB, fresh_mlat: MLAT, adsb_pct: ADSB, mlat_pct: MLAT, no_pos_pct: '#566475' }
 
-const groupNames = { traffic: 'Traffic', rf: 'Signal', range: 'Range', decoder: 'Rejected and dropped' }
+const groupNames = { traffic: 'Traffic', rf: 'Signal', metadata: 'Signal metadata', encoding: 'Altitude encoding', range: 'Range', decoder: 'Rejected and dropped' }
 const recorded = (points, series) => points.some(p => series.some(([key]) => p[key] != null))
 
 // The axis has no room for the year: "23 Dec 14:05".
 const dateTime = ts => fmtDateTime(ts).replace(/ \d{4},| UTC/g, '')
 
+function QualityTip({ active, payload, encoding }) {
+  const p = payload?.[0]?.payload
+  if (!active || !p) return null
+  return <div style={{ ...TOOLTIP, padding: 10, lineHeight: 1.6, maxWidth: 220, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+    <strong>{fmtDateTime(p.ts)}</strong>
+    {encoding ? <>
+      <div>25 ft · {fmt(p.alt25)}</div>
+      <div>100 ft · {fmt(p.alt100)} ({percent(p.gillham)})</div>
+      <div>{fmt(p.reports)} reports · {fmt(p.alt_minutes)} min</div>
+    </> : <>
+      <div>Byte 0 · {fmt(p.signal_zero)} ({percent(p.zero)})</div>
+      <div>Byte 255 · {fmt(p.signal_max)} ({percent(p.maximum)})</div>
+      <div>Missing · {fmt(p.signal_missing)} ({percent(p.missing)})</div>
+      <div>{fmt(p.signal_measured)} measured · {fmt(p.signal_minutes)} min</div>
+      <div>Mean levels · {fmt(p.signal_levels, 2)}</div>
+    </>}
+    {p.events?.map(e => <div key={e.id}>{utc(e.ts)} · {e.label}</div>)}
+  </div>
+}
+
 export function Timeline({ readsb }) {
   const [hours, setHours] = useUrlState('timeline-hours', 24, [1, 6, 24, 168, 720])
   const [chosen, setMode] = useUrlState('timeline', 'traffic', Object.keys(groups))
-  const resource = useHistory('/api/history/receiver/timeline?hours=' + hours)
-  const { points = [], minutes } = resource.data || {}
+  const quality = chosen === 'metadata' || chosen === 'encoding'
+  const resource = useVisibleHistory('/api/history/receiver/timeline?hours=' + hours + (quality ? '&quality=true' : ''))
+  const raw = resource.data?.points ?? []
+  const points = quality ? raw.map(qualityPoint) : raw
+  const coverage = chosen === 'encoding' ? 'alt_minutes' : quality ? 'signal_minutes' : 'n'
+  const minutes = points.reduce((sum, p) => sum + (p[coverage] || 0), 0)
+  const changes = quality ? points.filter(p => p.events?.length) : []
   // With readsb some charts can never fill: offer only those with something in them.
-  const chartsOf = key => groups[key].filter(([, ...series]) => !readsb || recorded(points, series))
-  const modes = Object.keys(groups).filter(key => key === 'traffic' || chartsOf(key).length)
+  const chartsOf = key => groups[key].filter(([, ...series]) => key === 'metadata' || key === 'encoding' || !readsb || recorded(points, series))
+  const modes = Object.keys(groups).filter(key => key === 'traffic' || key === 'metadata' || key === 'encoding' || chartsOf(key).length)
   const mode = modes.includes(chosen) ? chosen : 'traffic'
   const charts = chartsOf(mode)
   return <Panel title="Performance over time" resource={resource}
-    subtitle={points.length ? fmt(Math.min(100, 100 * minutes / (hours * 60))) + '% recorded · UTC' : ''}
+    subtitle={points.length ? fmt(minutes) + ' of ' + fmt(hours * 60) + ' minutes recorded · UTC' : ''}
     controls={<>
       <select aria-label="Timeline metrics" value={mode} onChange={e => setMode(e.target.value)}>
         {modes.map(key => <option key={key} value={key}>{groupNames[key]}</option>)}
@@ -55,24 +90,32 @@ export function Timeline({ readsb }) {
       <select aria-label="Timeline period" value={hours} onChange={e => setHours(+e.target.value)}>
         {[1, 6, 24, 168, 720].map(h => <option key={h} value={h}>{h <= 24 ? h + 'h' : h / 24 + 'd'}</option>)}
       </select></>}>
+    {chosen === 'metadata' && <p>Byte 0 and 255 use measured bytes. Missing uses all local inputs. Levels exclude minutes with no measured bytes.</p>}
+    {chosen === 'encoding' && <p>100 ft reports as a share of all classified barometric reports. Gaps indicate no classified reports or unavailable data.</p>}
     <div className={s.chartPair}>
       {!charts.length && <p className={s.empty}>No data for this period</p>}
       {charts.map(([title, ...series]) => <div key={title}>
         <h3>{title}</h3>
         {recorded(points, series) ?
-          <ResponsiveContainer width="100%" height={214}>
+          <ResponsiveContainer width="100%" height={series[0][0] === 'reports' ? 148 : 214}>
             <ComposedChart syncId="rx-time" data={points} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
               <CartesianGrid stroke={LINE} vertical={false} />
               <XAxis dataKey="ts" tick={TICK} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
               <YAxis tick={TICK} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
-              <Tooltip contentStyle={TOOLTIP} labelFormatter={fmtDateTime} />
+              {changes.map(p => <ReferenceLine key={p.ts} x={p.ts} stroke={palette[2]} strokeDasharray="4 3" />)}
+              {quality ? <Tooltip filterNull={false} content={<QualityTip encoding={mode === 'encoding'}/>} />
+                : <Tooltip contentStyle={TOOLTIP} labelFormatter={fmtDateTime} />}
               <Legend wrapperStyle={{fontSize: 11}}/>
-              {series.filter(one => !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
-                strokeWidth={1.7} dot={points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
+              {series[0][0] === 'reports' ? <Bar dataKey="reports" name="Reports" fill={palette[1]} isAnimationActive={false}/> :
+                series.filter(one => quality || !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
+                strokeWidth={1.7} dot={quality || points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
             </ComposedChart>
           </ResponsiveContainer> : <p className={s.empty}>No data for this period</p>}
       </div>)}
     </div>
+    {changes.length > 0 && <details><summary>Receiver changes</summary>
+      {changes.flatMap(p => p.events.map(e => <p key={e.id}>{fmtDateTime(e.ts)} · {e.label}</p>))}
+    </details>}
   </Panel>
 }
 

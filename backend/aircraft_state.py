@@ -2200,7 +2200,8 @@ class AircraftState:
         self._readsb_epoch = 0
         self._readsb_squawk_snapshot: tuple[float, int, float] | None = None
         self._readsb_squawk_epoch = 0
-        self.receiver = ReceiverMetrics(_NATIVE_DECODE and getattr(_decode_cffi, "COMMB_AVAILABLE", False))
+        self.receiver = ReceiverMetrics(_NATIVE_DECODE and getattr(_decode_cffi, "COMMB_AVAILABLE", False),
+                                        native=_NATIVE_DECODE)
         self.receiver_runtime = None
 
         # Per-minute stats (rolling 60-minute window for chart)
@@ -2442,14 +2443,24 @@ class AircraftState:
                     chart_time += shift
             self._tick(now, mlat, chart_time)
 
-        second = self.receiver.current
+        receiver = self.receiver
+        second = receiver.current
         local = not mlat and stream_name is None
         if local:
             second.local += 1
-            self.receiver.last_message = max(self.receiver.last_message or observed, observed)
+            # Both Beast parsers skip Mode A/C. Audit the original key,
+            # since decoding also uses zero for missing signal.
+            byte = msg.get("signal")
+            if type(byte) is int and 0 <= byte <= 255:
+                receiver.quality.bins[byte] += 1
+            else:
+                receiver.quality.missing += 1
+            if receiver.last_message is None or observed > receiver.last_message:
+                receiver.last_message = observed
             if received_mono is not None:
                 last = self._last_local_receipt_mono
-                self._last_local_receipt_mono = received_mono if last is None else max(last, received_mono)
+                if last is None or received_mono > last:
+                    self._last_local_receipt_mono = received_mono
         elif mlat:
             second.synthetic += 1
         else:
@@ -2484,6 +2495,8 @@ class AircraftState:
         """
         raw: bytes = msg["raw"]
         signal: int = msg.get("signal", 0)
+        if type(signal) is not int:
+            signal = 0
         timestamp: int = msg.get("timestamp", 0)
         now = time.time()
 
@@ -2526,7 +2539,8 @@ class AircraftState:
 
         t0 = time.perf_counter()
         t_cpu0 = time.thread_time()
-        inputs = [(msg["raw"], msg.get("signal", 0), msg.get("timestamp", 0)) for msg, _ in batch]
+        inputs = [(msg["raw"], value if type(value := msg.get("signal")) is int else 0,
+                   msg.get("timestamp", 0)) for msg, _ in batch]
         decoded = self._predecode_native_batch(inputs) if _NATIVE_DECODE else repeat(None)
         t_predecoded = time.perf_counter()
         predecode_cpu_s = time.thread_time() - t_cpu0
@@ -3417,6 +3431,7 @@ class AircraftState:
             self.receiver.seconds.clear()
             self.receiver.current = Second()
             self.receiver.commb.reset(self._cur_sec)
+            self.receiver.reset_quality()
             self._snapshot_history_cache = None
 
     def _roll_today(self) -> None:
@@ -3442,6 +3457,7 @@ class AircraftState:
             self._cur_min_signals.clear()
             self.receiver.current = Second()
             self.receiver.commb.reset(self._cur_sec)
+            self.receiver.reset_quality(sec)
         while self._cur_sec < sec:
             self._mlat_sec_counts.append((self._cur_sec, self._cur_sec_mlat_count))
             self.receiver.close_second()
@@ -3459,6 +3475,7 @@ class AircraftState:
             if self._min_stats and self._cur_min <= self._min_stats[-1][0]:
                 # Repeated wall minutes are live-only; do not replace history.
                 self.receiver.commb.reset(self._cur_sec)
+                self.receiver.reset_quality()
                 self._cur_min = minute
                 self._cur_min_signals.clear()
                 self._cur_min_df_counts = {}
@@ -3788,7 +3805,14 @@ class AircraftState:
         # Accumulate per-minute signal and DF stats
         if local:
             ac.local_count += 1
-            self.receiver.current.df[df] += 1
+            second = self.receiver.current
+            second.df[df] += 1
+            if not clean:
+                # Even the original DF bits may have been repaired.
+                second.corrected += 1
+                self.receiver.quality.repaired += 1
+            elif _nd is not None:
+                self.receiver.quality.altitude(df, raw, _nd)
             if df in (20, 21) and _nd is not None and self.receiver.commb.supported:
                 word = _nd.get("commb", 0)
                 pairs = self.receiver.commb.add(df, addr, word)
@@ -3800,10 +3824,8 @@ class AircraftState:
                     ac._commb_velocity = timing_ref, _nd
                 elif raw[4] >> 3 == 29:
                     ac._commb_intent = timing_ref, _nd
-            if not clean:
-                self.receiver.current.corrected += 1
             if raw_signal:
-                self.receiver.current.signals[raw_signal] += 1
+                second.signals[raw_signal] += 1
                 self._cur_min_signals[raw_signal] += 1
         self._cur_min_df_counts[df] = self._cur_min_df_counts.get(df, 0) + 1
         self._beast_accepted[df] += 1

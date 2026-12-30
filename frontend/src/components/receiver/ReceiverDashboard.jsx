@@ -1,3 +1,4 @@
+import { Quality, useVisibleHistory } from './Quality'
 import { memo, useState } from 'react'
 import ReceiverRaster from '../ReceiverRaster'
 import { Deferred, Guard, Panel, fmt, useHistory } from './Panels'
@@ -80,6 +81,7 @@ function Facts({ entries }) {
 }
 
 function Health({ r, connected }) {
+  const quality = useVisibleHistory('/api/history/receiver/quality')
   const stats = r.stats?.age_s > 120 ? {} : r.stats || {}
   const rate = n => n != null && r.window_s ? fmt(n / r.window_s, 1, '/s') : '—'
   const fresh = r.fresh_adsb + r.fresh_mlat
@@ -101,6 +103,7 @@ function Health({ r, connected }) {
         : !r.stats_enabled ? <>Receiver hardware statistics are off. To show noise and gain, set <code>READSB_STATS_ENABLED=true</code> in the server’s <code>backend/.env</code>.</>
         : r.stats?.age_s > 120 ? 'Hardware statistics last updated ' + seconds(r.stats.age_s) + ' ago'
           : stats.age_s == null && 'Waiting for hardware statistics'}</p>
+      <Quality resource={quality}/>
     </Panel>
     {messages && <Panel title="Decoder">
       <Facts entries={[
@@ -129,6 +132,7 @@ function Health({ r, connected }) {
         <span>DF{df} {labels[df]}</span><meter min="0" max={r.accepted || 1} value={n}/>
         <span>{rate(n)}</span><span>{fmt(100 * n / r.accepted, 1, '%')}</span>
       </div>)}
+      <Quality resource={quality} altitude/>
     </Panel>}
   </div>
 }

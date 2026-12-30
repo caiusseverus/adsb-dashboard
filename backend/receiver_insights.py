@@ -5,25 +5,47 @@ from statistics import median
 import time
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from db import stats_db
 import config
 import page_queries
+from receiver_raster import _events
 
 router = APIRouter(prefix="/receiver")
 _DAY = 86400
 _WINDOWS = {1: 60, 6: 60, 24: 300, 168: 1800, 720: 7200}
 
 
-def _timeline(db, now: int, hours: int) -> dict:
+@router.get("/quality")
+async def quality(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    metrics = request.app.state.receiver_metrics
+    # The collector publishes a fresh object only after the minute closes.
+    return metrics.completed_quality or {
+        "ts": None, "mode": config.INGEST_MODE,
+        "available": config.INGEST_MODE != "readsb",
+        "altitude_available": config.INGEST_MODE != "readsb" and metrics.native,
+    }
+
+
+_QUALITY_COLUMNS = """
+    , SUM(r.signal_measured) AS signal_measured, SUM(r.signal_missing) AS signal_missing,
+      SUM(r.signal_zero) AS signal_zero, SUM(r.signal_max) AS signal_max,
+      AVG(CASE WHEN r.signal_measured > 0 THEN r.signal_levels END) AS signal_levels,
+      COUNT(r.signal_measured) AS signal_minutes,
+      SUM(r.alt25) AS alt25, SUM(r.alt100) AS alt100, COUNT(r.alt25) AS alt_minutes
+"""
+
+
+def _timeline(db, now: int, hours: int, quality: bool = False) -> dict:
     step = _WINDOWS[hours]
     end = now // 60 * 60
     start = end - hours * 3600
     # Preserve missing intervals. Never splice a historical all-feed rate
     # into the curve for the primary receiver.
     with db._connect() as conn:
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             WITH minutes AS (
                 SELECT ts FROM minute_stats WHERE ts >= :start AND ts < :end
                 UNION SELECT ts FROM receiver_minutes WHERE ts >= :start AND ts < :end
@@ -36,11 +58,15 @@ def _timeline(db, now: int, hours: int) -> dict:
                    AVG(r.range) AS range, AVG(r.weak) AS weak, AVG(r.signal) AS signal,
                    AVG(r.p90) AS p90, AVG(r.noise) AS noise, AVG(r.strong_pct) AS strong_pct,
                    AVG(r.rejected) AS rejected, SUM(r.drops) AS drops
+                   {_QUALITY_COLUMNS if quality else ""}
             FROM minutes LEFT JOIN receiver_minutes r USING (ts)
                          LEFT JOIN minute_stats m USING (ts)
             GROUP BY slot
         """, {"start": start, "end": end, "step": step}).fetchall()
+        events = _events(conn, start, end - 1) if quality else []
     points = [{"ts": ts, "n": 0} for ts in range(start, end, step)]
+    for event in events:
+        points[(event["ts"] - start) // step].setdefault("events", []).append(event)
     for row in rows:
         point = points[row["slot"]]
         for k, v in dict(row).items():
@@ -55,11 +81,11 @@ def _at_now(fn, *args):
 
 
 @router.get("/timeline")
-async def timeline(response: Response, hours: int = 24):
+async def timeline(response: Response, hours: int = 24, quality: bool = False):
     if hours not in _WINDOWS:
         raise HTTPException(422, "Choose 1, 6, 24, 168 or 720 hours")
     response.headers["Cache-Control"] = "private, max-age=30"
-    return await page_queries.run(_at_now, _timeline, hours)
+    return await page_queries.run(_at_now, _timeline, hours, quality)
 
 
 def _reference(db, now: int) -> dict:

@@ -1,4 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { Timeline } from '../components/receiver/History'
+import { Guard } from '../components/receiver/Panels'
+import receiver from '../components/receiver/Receiver.module.css'
 import HourlyHeatmap from '../components/HourlyHeatmap'
 import CalendarHeatmap from '../components/CalendarHeatmap'
 import TrendChart from '../components/TrendChart'
@@ -32,6 +35,7 @@ function HistoryPage({ onReplay }) {
         <TrafficProfile selection={selection ?? { start: Math.floor(now / DAY) * DAY - DAY, duration: DAY }}
           now={now} onSelect={onSelect} onReplay={onReplay} />
       </div>
+      <div className={receiver.historyTimeline}><Guard name="timelines"><Timeline /></Guard></div>
       <HourlyHeatmap onSelectTime={select} />
       <CalendarHeatmap onSelectTime={select} />
       <TrendChart />

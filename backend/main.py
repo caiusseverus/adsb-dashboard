@@ -2431,6 +2431,7 @@ def _docs_urls(debug_tools: bool) -> dict:
 app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan, **_docs_urls(config.DEBUG_TOOLS))
 tracks_module._track_store = track_store
 app.include_router(tracks_router)
+app.state.receiver_metrics = state.receiver
 app.include_router(history_router)
 aircraft_router._state = state  # type: ignore[attr-defined]
 app.include_router(aircraft_router)

@@ -95,3 +95,71 @@ def test_upgraded_summaries_get_local_maximum(tmp_path, monkeypatch):
     entry, = upgraded.query_coverage_range_trend(7, include_counts=True)
     assert entry['local_max_nm'] == 55
     assert not upgraded.backfill_receiver_history_day()
+
+
+def test_quality_upgrade_restart_and_weighted_history(db):
+    from db import QUALITY_METRICS, RECEIVER_METRICS
+
+    with db._connect() as conn:
+        conn.execute("DROP TABLE receiver_minutes")
+        old = ", ".join(f"{k} REAL" for k in RECEIVER_METRICS)
+        conn.execute(f"CREATE TABLE receiver_minutes (ts INTEGER PRIMARY KEY, {old})")
+        conn.execute("INSERT INTO receiver_minutes(ts, msgs) VALUES (?, 1)", (NOW - 360,))
+    db._init_schema()
+    db._init_schema()
+    db.write_receiver_metrics([
+        dict(ts=NOW-240, signal_measured=10, signal_zero=1, signal_max=2, signal_levels=4,
+             signal_missing=2, signal_dominant=4, alt25=9, alt100=1),
+        dict(ts=NOW-180, signal_measured=990, signal_zero=0, signal_max=20, signal_levels=100,
+             signal_missing=0, signal_dominant=200, alt25=99990, alt100=0),
+        dict(ts=NOW-120, signal_measured=0, signal_missing=5, signal_levels=0),
+    ])
+    restarted = StatsDB()
+    with restarted._connect() as conn:
+        row = conn.execute("SELECT * FROM receiver_minutes ORDER BY ts LIMIT 1").fetchone()
+        assert row["msgs"] == 1 and all(row[k] is None for k in QUALITY_METRICS)
+    legacy, point = _timeline(restarted, NOW, 24, quality=True)["points"][-2:]
+    assert "signal_measured" not in legacy and "alt100" not in legacy
+    assert point["signal_levels"] == 52 and point["signal_measured"] == 1000
+    assert point["signal_missing"] == 7 and point["signal_max"] == 22 and point["signal_zero"] == 1
+    assert point["alt25"] == 99999 and point["alt100"] == 1
+    assert point["signal_minutes"] == 3 and point["alt_minutes"] == 2
+    missing = _timeline(restarted, NOW, 1, quality=True)["points"][-2]
+    assert "signal_levels" not in missing and "alt100" not in missing
+
+
+@pytest.mark.asyncio
+async def test_quality_route_serves_only_last_close(monkeypatch):
+    import json
+    import main
+    from receiver_metrics import ReceiverMetrics
+
+    monkeypatch.setattr(config, "INGEST_MODE", "hybrid")
+    metrics = ReceiverMetrics(native=True)
+    monkeypatch.setattr(main.app.state, "receiver_metrics", metrics)
+    url = "/api/history/receiver/quality"
+
+    async def get():
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = dict(type="http", method="GET", path=url, root_path="", query_string=b"", headers=[])
+        await main.app(scope, receive, send)
+        assert sent[0]["status"] == 200
+        assert dict(sent[0]["headers"])[b"cache-control"] == b"no-store"
+        return json.loads(sent[1]["body"])
+
+    assert (await get())["ts"] is None
+    metrics.quality.bins[0] = 7
+    metrics.quality.formats[4][1] = 1
+    metrics.close_second()
+    metrics.close_minute(NOW, 1, [])
+    metrics.quality.bins[0] = 20
+    q = await get()
+    assert q["ts"] == NOW and q["bins"][0] == q["signal_zero"] == 7
+    assert q["formats"]["4"] == [0, 1] and q["alt100"] == 1
