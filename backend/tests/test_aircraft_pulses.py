@@ -146,6 +146,7 @@ def known_sequences():
     sequences = PulseSequences(RX_XYZ)
     for i in range(0, len(times), 20):
         sequences.learn([(1, 5, SITE, float(us)) for us in times[i:i + 20]])
+        sequences.study()
     return sequences, phases, cycle, times
 
 
@@ -312,6 +313,7 @@ def test_a_known_sequence_does_not_wait_for_searches(monkeypatch):
     for end in np.arange(START, START + 300e6, 5e6):
         before = len(order)
         sequences.learn([p for p in fed if end <= p[3] < end + 5e6])
+        sequences.study()
         assert len(order) - before <= 5 and not any(slow for _, slow in order[before + 1:])
         if in_step is None and sequences.status()["in_step"]:
             in_step = end - START
@@ -407,6 +409,7 @@ def test_a_sequence_must_prove_itself_before_it_is_used(share):
     in_step, times = 0, on_a_loose_beat(10_800, share)
     for us in times:
         sequences.learn([(i, 5, SITE, float(us)) for i in (1, 2)])         # one saved before this was asked, and one new
+        sequences.study()
         in_step += sequences.train(2).trusted()
     assert in_step == 0 and not sequences.train(1).trusted()
     if share > .003:                                                       # fewer do not tell that the saved one is wrong

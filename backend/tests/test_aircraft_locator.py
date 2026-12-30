@@ -1244,3 +1244,18 @@ def test_contacts_for_the_map_are_worked_out_only_while_asked_and_never_stop_the
     assert locator.status()["cycle"]["solved"] == 1
     core.clear()
     assert core.contacts.ask().listened_s is None
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_sequences_are_studied_after_the_aircraft_however_long_those_took(locator, monkeypatch, slow):
+    done, clock, locate, study = [], [0.0], locator.core.locate, locator.core.pulses.study
+
+    def placed(*args, **kw):
+        done.append("placed")
+        clock[0] += 2 * aircraft_locator.BUDGET_S if slow else 0
+        return locate(*args, **kw)
+    monkeypatch.setattr("radar.aircraft_locator.time.perf_counter", lambda: clock[0])
+    monkeypatch.setattr(locator.core, "locate", placed)
+    monkeypatch.setattr(locator.core.pulses, "study", lambda: (done.append("studied"), study()))
+    locator.cycle()
+    assert "placed" in done and done.index("studied") == len(done) - 1 and done.count("studied") == 1

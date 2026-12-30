@@ -199,6 +199,7 @@ def collect(heard, listed=SITE, blocks=None, sequences=None, radar_id=1):
         part = [(radar_id, 5, listed, float(sent[i]), int(heard[i, 2]), tuple(heard[i, 3:6]), float(heard[i, 1]), TURN)
                 for i in order[a:b]]
         sequences.learn([p[:4] for p in part])
+        sequences.study()
         blocks.add(part, sequences)
     return blocks, sequences
 

@@ -555,8 +555,10 @@ class PulseSequences:
             if train is None or not train.of(code, site):
                 train = self._trains[radar_id] = PulseTrain(code, site)
             train.add(us)
-        # The slow part, for a few radars a time: it shares the interpreter with the decoder. Those with a sequence come
-        # first, then those that have waited longest.
+
+    def study(self) -> None:
+        """The slow part, for a few radars a time: it shares the interpreter with the decoder. Those with a sequence come
+        first, then those that have waited longest."""
         began = time.perf_counter()
         for radar_id in sorted(self._trains, key=lambda i: (self._trains[i].cycle_us is None, self._studied.get(i, 0))):
             train = self._trains[radar_id]

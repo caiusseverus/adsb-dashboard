@@ -68,6 +68,7 @@ from acas import router as acas_router
 from squawks import router as squawks_router
 import notifications
 import hires_buffer
+import memory_cleanup
 import wind
 import gps_record
 import gps_watch
@@ -2262,6 +2263,7 @@ async def _backfill_receiver_history() -> None:
 async def lifespan(app: FastAPI):
     global _db_writer_task
     stop_background_logging = background_logging.start()
+    memory_cleanup.hold_off()
     # First, as all that follows uses the settings.
     await asyncio.to_thread(settings_store.load, stats_db)
     _apply_memory_policy("normal")
@@ -2347,6 +2349,7 @@ async def lifespan(app: FastAPI):
         _bg(readsb_stats.readsb_stats_poller())
     _bg(updates.daily_check())
     _bg(_housekeeping_loop())
+    _bg(memory_cleanup.hourly())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
     _db_writer_task = _bg(_db_writer())

@@ -530,6 +530,7 @@ class AircraftLocator:
                 pass                      # its answers would be about the time before
             if time.perf_counter() - began < BUDGET_S:
                 self.core.place_a_radar()
+            self.core.pulses.study()      # after the aircraft: one radar can take a third of a second on a slow machine
             self.core.place_by_pairs(PAIRS_S)  # even with no time left: by day a slow machine has none in any cycle
             try:
                 self.core.find_contacts()
