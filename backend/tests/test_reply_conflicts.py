@@ -171,3 +171,38 @@ def test_replay_cli_observes_after_acceptance_without_changing_census(tmp_path):
     suspect, supported = map(json.loads, events.read_text().splitlines())
     assert (suspect['frame'], suspect['verdict']) == (6, 'suspect')
     assert (supported['frame'], supported['verdict']) == (7, 'supported')
+
+
+def test_same_address_references_skip_all_competing_copies():
+    """Compare the batched lookup with a direct search for every peer mask."""
+    import numpy as np
+    from reply_conflicts import _references
+
+    addresses = np.array([7, 2, 7, 2, 9, 2, 7, 7], dtype=np.uint32)
+    for mask in range(1 << len(addresses)):
+        peers = {i for i in range(len(addresses)) if mask & (1 << i)}
+        before, after = _references(addresses, peers)
+        for i, addr in enumerate(addresses):
+            anchors = [j for j, value in enumerate(addresses) if value == addr and j not in peers]
+            assert before[i] == max((j for j in anchors if j < i), default=-1)
+            assert after[i] == min((j for j in anchors if j > i), default=-1)
+
+
+def test_aggregate_and_detail_counts_match_across_blocks_and_epochs():
+    import json
+
+    detailed = ReplyConflicts()
+    live = ReplyConflicts(details=False)
+    events = []
+    for epoch in (1, 2):
+        for t in (2*S, 6*S, 10*S):
+            for r in pair(t, delta=-6):
+                row = r._replace(epoch=epoch)
+                events.extend(detailed.add(row))
+                assert live.add(row) == []
+                assert dict(live.counts) == dict(detailed.counts)
+    events.extend(detailed.finish())
+    assert live.finish() == []
+    assert json.loads(json.dumps(live.counts)) == dict(detailed.counts)
+    assert live.counts['scored'] == 36
+    assert [e['verdict'] for e in events] == ['supported', 'suspect'] * 6
