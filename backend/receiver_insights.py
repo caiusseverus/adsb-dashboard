@@ -97,10 +97,10 @@ def _comparison(db, now: int, at: int, days: int) -> dict:
 
 def _compared(conn, before, after) -> dict:
     result = freshness.compare(conn, before, after)
-    minutes = result.pop("minutes")
+    minutes = zip(result.pop("minutes"), result.pop("figure_minutes"))
     return {"step": freshness.TRAFFIC_STEP, "bands_nm": freshness.BANDS_NM, "timed": config.INGEST_MODE == "beast",
-            **{side: {"start": start, "end": max(start, end), "minutes": n}
-               for side, (start, end), n in zip(("before", "after"), (before, after), minutes)},
+            **{side: {"start": start, "end": max(start, end), "minutes": n, "figure_minutes": m}
+               for side, (start, end), (n, m) in zip(("before", "after"), (before, after), minutes)},
             **result}
 
 

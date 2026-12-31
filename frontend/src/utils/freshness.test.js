@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints, changeSentence, comparisonPoints, periodRange, periodsProblem, stretches } from './freshness.js'
+import { bandLabels, completeShare, freshnessPoint, freshnessTable, percentTicks, trafficPoints, changeSentence, comparisonPoints, periodRange, periodsProblem, stretches, noPositions } from './freshness.js'
 
 const adsb = { n: [100, 10, 0, 40, 50], complete: [90, 5, 0, 20, 0], values: { position: { fresh: [95, 5, 0, 30, 0], age_s: 1.2 } } }
 
@@ -77,4 +77,15 @@ test('periods in the address, and those that cannot be compared', () => {
 test('two periods are named first and second', () => {
   assert.equal(changeSentence({ before: 40, after: 50 }, ['first', 'second'], 'in the second period'), 'More positions received in the second period: 50% against 40%, at the same traffic.')
   assert.match(changeSentence({ before: 40, after: 41 }, ['in the first period', 'in the second']), /40% in the first period, 41% in the second,/)
+})
+
+test('it says why positions cannot be compared, and whether waiting helps', () => {
+  const since = Date.UTC(2026, 11, 31, 17, 33) / 1000
+  const side = (minutes, end) => ({ minutes, end })
+  const data = { timed: true, positions_since: since, before: side(0, since - 3000), after: side(50, since + 3000) }
+  assert.match(noPositions(data, true), /recorded them since 31 Dec 2026, 17:33 UTC\. The other figures can\.$/)
+  assert.doesNotMatch(noPositions(data, false), /other figures/)
+  assert.match(noPositions({ ...data, positions_since: null, before: side(100, since) }, false), /^Not enough recorded/)
+  assert.match(noPositions({ ...data, before: side(0, since + 600) }, true), /^Not enough positions recorded/)
+  assert.match(noPositions({ ...data, timed: false }, true), /readsb/)
 })

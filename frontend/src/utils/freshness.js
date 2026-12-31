@@ -1,4 +1,5 @@
 import { share } from './receiverQuality.js'
+import { fmtDateTime } from './format.js'
 
 // Counts are of aircraft seen every 10 s. With fewer than this a share says little.
 export const MIN_SAMPLES = 20
@@ -59,6 +60,16 @@ export function changeSentence({ before, after }, [first, second] = ['before', '
   const [was, is] = [before, after].map(Math.round)  // so that the words fit the figures shown
   return Math.abs(is - was) < CLEAR_POINTS ? `No clear difference in positions received: ${was}% ${first}, ${is}% ${second}, at the same traffic.`
     : `${is > was ? 'More' : 'Fewer'} positions received ${when}: ${is}% against ${was}%, at the same traffic.`
+}
+
+/** Why there is no answer about positions, with or without other figures to show. */
+export function noPositions({ timed, positions_since: since, before, after }, others) {
+  const only = others ? ' The other figures can.' : ''
+  if (!timed) return 'Positions received can’t be compared: this needs positions from your receiver’s Beast output. Here they come from readsb.' + only
+  // Waiting does not help a period that ended before the first record.
+  const late = [before, after].some(side => !side.minutes && since && side.end <= since)
+  if (late) return `Positions received can’t be compared: this dashboard has recorded them since ${fmtDateTime(since)}.` + only
+  return `Not enough ${others ? 'positions ' : ''}recorded at the same traffic yet. Both sides need an hour or more with a similar number of aircraft.`
 }
 
 /** Both periods at one distance by number of aircraft. A step that only one of them has is kept empty. */

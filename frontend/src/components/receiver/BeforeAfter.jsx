@@ -1,6 +1,6 @@
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Days, Panel, fmt, palette, useHistory } from './Panels'
-import { CLEAR_POINTS, bandLabels, changeSentence, comparisonPoints, percentTicks, periodRange, periodsProblem, stretches } from '../../utils/freshness'
+import { CLEAR_POINTS, bandLabels, changeSentence, comparisonPoints, noPositions, percentTicks, periodRange, periodsProblem, stretches } from '../../utils/freshness'
 import { LINE, TICK, TOOLTIP } from '../../utils/theme'
 import { fmtDateTime } from '../../utils/format'
 import { useUrlState } from '../../hooks/useUrlState'
@@ -11,7 +11,8 @@ const KEEP_S = 30 * 86400
 const minuteOf = ts => new Date(ts * 1000).toISOString().slice(0, 16)
 const figures = [
   ['complete', 'Complete data', '%', 1], ['range', 'Range (95%)', ' nm', 0], ['signal', 'Typical signal', ' dBFS', 1],
-  ['weak', 'Weakest 10%', ' dBFS', 1], ['strong_pct', 'Too strong', '%', 1], ['per_aircraft', 'Messages/s per aircraft', '', 1],
+  ['weak', 'Weakest 10%', ' dBFS', 1], ['p90', 'Strongest 10%', ' dBFS', 1], ['noise', 'Noise', ' dBFS', 1], ['strong_pct', 'Too strong', '%', 1],
+  ['per_aircraft', 'Messages/s per aircraft', '', 1], ['rejected', 'Rejected messages', '%', 2],
 ]
 // Of the rounded figures, so that it fits the two beside it.
 const difference = ({ before, after }, digits, unit) => {
@@ -45,12 +46,16 @@ function Tip({ active, payload, step, sides }) {
 function Result({ data, band, setBand, sides, sentence, notes = '' }) {
   const { step, bands_nm: edges, overall, compared, before, after } = data
   const stops = [['before', 'starts'], ['after', 'stops']].filter(([side]) => data[side].note)
-  const recorded = <p>Recorded: {sides[0].toLowerCase()} {fmt(before.minutes / 60, 1)} h, {sides[1].toLowerCase()} {fmt(after.minutes / 60, 1)} h
+  const hours = ({ minutes, figure_minutes }) => fmt((overall ? minutes : Math.max(minutes, figure_minutes)) / 60, 1)
+  const recorded = <p>Recorded: {sides[0].toLowerCase()} {hours(before)} h, {sides[1].toLowerCase()} {hours(after)} h
     {overall && <> · {compared}% of the shorter side could be compared</>}
     {stops.map(([side, words]) => <span key={side}> · The time {side} {words} at your note “{data[side].note.label}”</span>)}{notes}</p>
+  const others = figures.filter(([key]) => data.figures[key]).map(([key, name, unit, digits]) => [name, data.figures[key], unit, digits])
+  const otherTable = others.length > 0 && <Table sides={sides} label="Other figures at the same traffic" rows={others}/>
   if (!overall) return <>
-    <p className={s.empty}>Not enough recorded at the same traffic yet. Both sides need an hour or more with a similar number of aircraft.</p>
+    <p className={otherTable ? undefined : s.empty} role="status">{noPositions(data, others.length > 0)}</p>
     {recorded}
+    {otherTable && <div className={s.chartPair}>{otherTable}</div>}
   </>
   const bands = bandLabels(edges)
   const shown = data.bands[band] ? band : data.bands.findIndex(Boolean)
@@ -61,7 +66,7 @@ function Result({ data, band, setBand, sides, sentence, notes = '' }) {
     <div className={s.chartPair}>
       <div>
         <Table sides={sides} label="Positions received" rows={[...bands.map((name, i) => [name, data.bands[i], '%', 0]), ['All distances', overall, '%', 0, true]]}/>
-        <Table sides={sides} label="Other figures at the same traffic" rows={figures.filter(([key]) => data.figures[key]).map(([key, ...row]) => [row[0], data.figures[key], ...row.slice(1)])}/>
+        {otherTable}
       </div>
       <div>
         <div className={s.controls}><h3>Positions received by traffic</h3>
@@ -93,7 +98,6 @@ function Answer({ url, ...props }) {
   const resource = useHistory(url, 300000)
   if (resource.error) return <p role="alert">Could not update. <button onClick={resource.retry}>Retry</button></p>
   if (!resource.data) return <p className={s.empty}>Loading…</p>
-  if (!resource.data.timed) return <p className={s.empty}>This needs positions from your receiver’s Beast output. Here they come from readsb.</p>
   return <Result data={resource.data} {...props}/>
 }
 
@@ -169,7 +173,8 @@ export function BeforeAfter() {
       <p>With more aircraft, more messages are lost, so a quiet day looks better than a busy one. Each group of 20 aircraft and each distance
         is therefore compared with the same group on the other side, and counts equally on both. What only one side has is left out.</p>
       <p>Positions received is the share of ADS-B positions sent that reach you. Between ordinary days it differed by up to {CLEAR_POINTS} points
-        on a test station, so a smaller difference says little. The other figures have no such limit yet. Messages per aircraft also
+        on a test station, so a smaller difference says little. The other figures have no such limit yet, and are
+        compared as far back as each was recorded. Messages per aircraft also
         depends on how often radars ask.</p>
       <p>Around one change, a period stops at your next note. With any two periods you can compare two set-ups directly, whatever you changed in between.
         The 10 minutes on either side of a note are left out.</p>

@@ -73,7 +73,7 @@ With **Any two periods** you compare two set-ups directly, whatever you changed 
 Traffic alone changes reception by more than most changes to a receiver do. So each group of 20 aircraft and each distance is compared with the same group on the other side, and counts equally on both. What only one side has is left out.
 
 - The main answer is the share of ADS-B positions received. On recordings of ordinary days from one station it differed by up to 5 percentage points at the same traffic, so a smaller difference is called not clear.
-- Complete data, range, signal and messages per aircraft are shown at the same traffic too, without an answer. Messages per aircraft also depends on how often radars ask.
+- Complete data, range, signal, noise, rejected messages and messages per aircraft are shown at the same traffic too, without an answer. They are compared even where positions received were not recorded yet. Messages per aircraft also depends on how often radars ask.
 - Weather, interference or another change at the same time can also cause a difference.
 - The 10 minutes on either side of the change are left out. Around one change, a period stops at your next note.
-- Both sides need at least an hour with a similar number of aircraft. Records go back 30 days, and it needs Beast input as the only source of positions.
+- Both sides need at least an hour with a similar number of aircraft. Records go back 30 days. Positions received needs Beast input as the only source of positions.

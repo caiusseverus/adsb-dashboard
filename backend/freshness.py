@@ -41,7 +41,7 @@ MIN_TIMED = 100          # with fewer samples the share received says little
 MIN_TRAFFIC_TIMED, MIN_TRAFFIC_MINUTES = 200, 10
 MIN_SHARED_MINUTES = 60  # at the same traffic, for a comparison of two periods
 _KNOWN = range(BANDS - 1)
-FIGURES = ("range", "signal", "weak", "strong_pct", "per_aircraft")  # of receiver_minutes
+FIGURES = ("range", "signal", "weak", "p90", "noise", "strong_pct", "per_aircraft", "rejected")  # of receiver_minutes
 _RECENT = 10             # minutes shown on Receiver > Now
 _CLOCK_STEP_S = 5
 
@@ -265,8 +265,14 @@ def compare(conn: sqlite3.Connection, before: tuple[int, int], after: tuple[int,
     compared, and the smaller count of the two is the weight on both sides.
     """
     periods = [_traffic(conn, *period) for period in (before, after)]
+    figures, figure_minutes = _figures(conn, before, after)
     answer = {"minutes": [sum(len(step["ts"]) for step in steps.values()) for steps in periods],
-              "points": [], "bands": [None] * len(_KNOWN), "overall": None, "compared": 0, "figures": {}}
+              "figure_minutes": figure_minutes, "figures": figures, "positions_since": None,
+              "points": [], "bands": [None] * len(_KNOWN), "overall": None, "compared": 0}
+    if not all(answer["minutes"]):
+        first = conn.execute("SELECT ts FROM freshness_minutes WHERE counts IS NOT NULL AND version = ? ORDER BY ts LIMIT 1",
+                             (VERSION,)).fetchone()
+        answer["positions_since"] = first and first[0]
     shared = {i: [steps[i] for steps in periods] for i in sorted(periods[0].keys() & periods[1].keys())
               if all(len(steps[i]["ts"]) >= MIN_TRAFFIC_MINUTES for steps in periods)}
     if sum(min(len(step["ts"]) for step in pair) for pair in shared.values()) < MIN_SHARED_MINUTES:
@@ -287,24 +293,22 @@ def compare(conn: sqlite3.Connection, before: tuple[int, int], after: tuple[int,
         for i, pair in shared.items()]
     complete = _matched(sum((cells("complete", "n", band) for band in _KNOWN), []), 100)
     if complete:
-        answer["figures"]["complete"] = complete
-    answer["figures"].update(_figures(conn, before, after, shared))
+        figures["complete"] = complete
     return answer
 
 
-def _figures(conn, before, after, shared):
-    """What the receiver's own minutes say, at the same number of aircraft."""
-    rows = [{ts: values for ts, *values in conn.execute(
-        f"SELECT ts, {', '.join(FIGURES)} FROM receiver_minutes WHERE ts >= ? AND ts < ?", period)} for period in (before, after)]
+def _figures(conn, *periods):
+    """What the receiver's own minutes say, at the same number of aircraft. These go further back than the counts."""
+    sides = [{step: (minutes, values) for step, minutes, *values in conn.execute(
+        f"""SELECT CAST(aircraft / {TRAFFIC_STEP} AS INTEGER), COUNT(*), {", ".join(f"COUNT({k}), AVG({k})" for k in FIGURES)}
+            FROM receiver_minutes WHERE ts >= ? AND ts < ? AND aircraft IS NOT NULL GROUP BY 1""", period)} for period in periods]
     figures = {}
     for k, name in enumerate(FIGURES):
         cells = []
-        for pair in shared.values():
-            values = [[v for ts in step["ts"] if ts in minutes and (v := minutes[ts][k]) is not None]
-                      for step, minutes in zip(pair, rows)]
-            least = min(map(len, values))
-            if least >= MIN_TRAFFIC_MINUTES:
-                cells.append((*(sum(v) / len(v) for v in values), least))
+        for step in sides[0].keys() & sides[1].keys():
+            (n, a), (m, b) = (side[step][1][2 * k:2 * k + 2] for side in sides)
+            if min(n, m) >= MIN_TRAFFIC_MINUTES:
+                cells.append((a, b, min(n, m)))
         if sum(w for *_, w in cells) >= MIN_SHARED_MINUTES:
             figures[name] = _matched(cells)
-    return figures
+    return figures, [sum(minutes for minutes, _ in side.values()) for side in sides]

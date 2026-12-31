@@ -416,6 +416,7 @@ def period(db, start, minutes, near, just, other=0, **figures):
     for i in range(minutes):
         flown(db, start + 60 * i, near, just, other)
         if figures:
+            figures.setdefault("aircraft", near + other)
             with db._connect() as conn:
                 conn.execute(f"INSERT INTO receiver_minutes (ts, {', '.join(figures)}) VALUES (?{', ?' * len(figures)})",
                              (start + 60 * i, *figures.values()))
@@ -453,7 +454,7 @@ def test_nothing_is_said_without_enough_in_common(db):
     at = int(NOW) - 2 * DAY
     period(db, at - 40000, 100, 60, 36), period(db, at + 20000, 100, 600, 120)
     apart = _comparison(db, int(NOW), at, 1)
-    assert apart["overall"] is None and apart["points"] == [] and apart["figures"] == {} and apart["compared"] == 0
+    assert apart["overall"] is None and apart["points"] == [] and apart["figures"] == {} and apart["positions_since"] is None and apart["compared"] == 0
     period(db, at + 40000, 59, 60, 36)
     assert _comparison(db, int(NOW), at, 1)["overall"] is None
     period(db, at + 40000 + 59 * 60, 1, 60, 36)
@@ -491,6 +492,15 @@ def test_minutes_without_places_are_not_compared(db):
     period(db, at + 20000, 100, 60, 36)
     answer = _comparison(db, int(NOW), at, 1)
     assert answer["before"]["minutes"] == 0 and answer["overall"] is None
+    assert answer["positions_since"] == at + 20000 and answer["figures"] == {}
+    # What the receiver's own minutes have goes further back, and is compared all the same.
+    with db._connect() as conn:
+        conn.executemany("INSERT INTO receiver_minutes (ts, aircraft, signal, noise) VALUES (?, ?, ?, ?)", [
+            *((at - 9000 + 60 * i, 45, -20, None) for i in range(70)), *((at - 100000 + 60 * i, 45, -99, -1) for i in range(70)),
+            *((at + 40000 + 60 * i, 41, -17, -30) for i in range(80)), *((at + 60000 + 60 * i, 150, -5, -30) for i in range(80))])
+    answer = _comparison(db, int(NOW), at, 1)
+    assert answer["figures"] == {"signal": {"before": -20, "after": -17}} and answer["overall"] is None
+    assert (answer["before"]["figure_minutes"], answer["after"]["figure_minutes"]) == (70, 160)
 
 
 @pytest.mark.parametrize("at, days", [(10, 3), (-31 * DAY, 3), (-DAY, 2)])
@@ -507,8 +517,8 @@ def test_any_two_periods(db):
     answer = _periods(db, now, (a, a + DAY), (c, 0))
     assert answer["overall"] == {"before": 75, "after": 25} and answer["after"]["end"] == now // 60 * 60
     assert _periods(db, now, (c, 0), (a, a + DAY))["overall"] == {"before": 25, "after": 75}
-    assert _periods(db, now, (0, b), (c, 0))["before"] == {"start": now - 30 * DAY, "end": b, "minutes": 70}
-    assert _periods(db, now, (a + 30, a + 95), (c, 0))["before"] == {"start": a + 60, "end": a + 60, "minutes": 0}
+    assert _periods(db, now, (0, b), (c, 0))["before"] == {"start": now - 30 * DAY, "end": b, "minutes": 70, "figure_minutes": 0}
+    assert _periods(db, now, (a + 30, a + 95), (c, 0))["before"] == {"start": a + 60, "end": a + 60, "minutes": 0, "figure_minutes": 0}
 
 
 @pytest.mark.parametrize("periods, words", [
