@@ -163,6 +163,51 @@ func TestAModelWithoutASyncStartsOnARadarAmongStrayBursts(t *testing.T) {
 	}
 }
 
+// A distant radar on a shared code: about one burst in five is its own, so they never reach disciplinedSeedShare.
+func TestAModelStartsOnADistantRadarWhoseBurstsAreAFifthOfTheLanes(t *testing.T) {
+	for seed := int64(0); seed < 20; seed++ {
+		var m disciplinedModel
+		rng := rand.New(rand.NewSource(seed))
+		for tS := 0.0; tS < 600 && !m.on; tS += 2 {
+			bearing := 360 * rng.Float64()
+			if rng.Float64() < 0.2 {
+				bearing = 30 + 360*tS/6.0 + 0.7*rng.NormFloat64()
+			}
+			m.observe(tS, wrapDeg(bearing), 6.0, nil)
+		}
+		if !m.on {
+			t.Fatalf("seed %d: not started in ten minutes", seed)
+		}
+		if off := math.Abs(m.beamOff(wrapDeg(30+360*m.lastS/6.0), m.lastS*1e6)); off > disciplinedGateDeg {
+			t.Fatalf("seed %d: started %.1f° off the beam", seed, off)
+		}
+	}
+}
+
+func TestAModelDoesNotStartInAnHourOfUnrelatedBursts(t *testing.T) {
+	for seed := int64(0); seed < 20; seed++ {
+		var m disciplinedModel
+		rng := rand.New(rand.NewSource(seed))
+		for tS := 0.0; tS < 3600; tS += 0.5 {
+			if m.observe(tS, 360*rng.Float64()-180, 6.0, nil); m.on && tS > 30 {
+				t.Fatalf("seed %d: started at %.1f s", seed, tS)
+			}
+		}
+	}
+}
+
+func TestSeedNeededIsNeverMoreThanTheShareNorFewerThanThree(t *testing.T) {
+	for n := 1; n <= disciplinedSeedKeep; n++ {
+		share := max(disciplinedSeedMin, int(math.Ceil(disciplinedSeedShare*float64(n))))
+		if got := seedNeeded[n]; got > share || got < disciplinedSeedMin || got < seedNeeded[n-1] {
+			t.Errorf("%d waiting: %d needed, by share %d, one fewer waiting %d", n, got, share, seedNeeded[n-1])
+		}
+	}
+	if a, b := seedNeeded[20], seedNeeded[disciplinedSeedKeep]; a != 8 || b != 14 {
+		t.Errorf("20 waiting: %d needed, want 8; 64 waiting: %d, want 14", a, b)
+	}
+}
+
 func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsOnceItsFitIsFull(t *testing.T) {
 	rng := rand.New(rand.NewSource(8))
 	var fromSync disciplinedModel

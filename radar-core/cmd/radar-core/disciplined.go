@@ -25,7 +25,8 @@ import (
 // its predicted beam and period. Otherwise it waits until the bursts of the
 // last disciplinedSeedS, carried forward to now at the listed period, gather
 // around the newest: at least disciplinedSeedMin of them, and at least
-// disciplinedSeedShare of all waiting, over at least two turns. A radar seen
+// disciplinedSeedShare of all waiting or more than chance explains (seedNeeded),
+// over at least two turns. A radar seen
 // turning at more than one speed (Arleuf on II-7: 7.78 and 7.855 s,
 // .docs/development/ii7_arleuf_two_speeds_2026-12-20.md) has the bursts carried
 // forward at each, and the model starts at the speed that gathers most. It never
@@ -80,8 +81,13 @@ const (
 	// by chance most of the time, a fifth of them practically never.
 	disciplinedSeedMin   = 3
 	disciplinedSeedShare = 0.4
-	disciplinedSeedS     = 120
-	disciplinedSeedKeep  = 64 // candidate bursts kept while waiting
+	// A distant radar's bursts are often under a fifth of those on a shared code,
+	// so fewer than the share will do when unrelated bursts would agree that well
+	// with a chance below disciplinedSeedChance (see seedNeeded).
+	disciplinedSeedSureMin = 6
+	disciplinedSeedChance  = 1e-8
+	disciplinedSeedS       = 120
+	disciplinedSeedKeep    = 64 // candidate bursts kept while waiting
 
 	// The fit test: the median miss of the last disciplinedFitN bursts within
 	// laneGateDeg of the model. At disciplinedLooseDeg it caught 73-100 % of
@@ -218,6 +224,27 @@ func (m *disciplinedModel) strayed(tS, bearing, listedPeriodS float64) bool {
 	return true
 }
 
+// seedNeeded is how many of n waiting bursts, the newest among them, must agree
+// for a model to start: disciplinedSeedShare of them, or, if that is fewer, as
+// many as unrelated bursts would reach with a chance below disciplinedSeedChance.
+var seedNeeded = func() (needed [disciplinedSeedKeep + 1]int) {
+	const p = 2 * disciplinedGateDeg / 360 // an unrelated burst agrees with the newest
+	for n := 1; n <= disciplinedSeedKeep; n++ {
+		needed[n] = max(disciplinedSeedMin, int(math.Ceil(disciplinedSeedShare*float64(n))))
+		// The chance that at least k of the other n-1 agree, adding from the top.
+		term, tail := math.Pow(p, float64(n-1)), 0.0
+		for k := n - 1; k+1 >= disciplinedSeedSureMin; k-- {
+			tail += term
+			if tail >= disciplinedSeedChance {
+				break
+			}
+			needed[n] = min(needed[n], k+1)
+			term *= float64(k) / float64(n-k) * (1 - p) / p
+		}
+	}
+	return needed
+}()
+
 // gather carries each waiting burst forward to tS at periodS and counts those
 // within disciplinedGateDeg of the newest (at bearing): how many, their mean
 // offset, and whether they pass the seed tests.
@@ -231,8 +258,7 @@ func (m *disciplinedModel) gather(tS, bearing, periodS float64) (int, float64, b
 			earliest = math.Min(earliest, c.tS)
 		}
 	}
-	ok := members >= disciplinedSeedMin && float64(members) >= disciplinedSeedShare*float64(len(m.candidates)) &&
-		tS-earliest >= 2*periodS
+	ok := members >= seedNeeded[len(m.candidates)] && tS-earliest >= 2*periodS
 	return members, sum / math.Max(float64(members), 1), ok
 }
 
