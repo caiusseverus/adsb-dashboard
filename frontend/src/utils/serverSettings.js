@@ -72,6 +72,24 @@ export function fieldValue({ type, per = 1 }, text) {
   return type === 'number' && per !== 1 && trimmed && Number.isFinite(Number(trimmed)) ? String(Math.round(Number(trimmed) * per)) : trimmed
 }
 
+const ENDPOINT = ['BEAST_HOST', 'BEAST_PORT']
+
+/** The unsaved edits after one more. values: what the server has. */
+export function draftAfter(draft, field, value, values, { receiver = false, saving = false } = {}) {
+  const { [field.name]: _, ...rest } = draft
+  // During a save the old value counts as an edit too: it undoes what is being saved.
+  const next = !saving && value === fieldText(field, values[field.name]) ? rest : { ...rest, [field.name]: value }
+  if (receiver && ENDPOINT.includes(field.name)) {
+    // An opt-in is only valid for the address and port where it was made; back at those, it is as it was saved.
+    const moved = ENDPOINT.some(name => name in next)
+    for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC']) {
+      if (moved && (saving || values[key])) next[key] = false
+      else delete next[key]
+    }
+  }
+  return next
+}
+
 /** The edits still unsaved after `sent` was saved: those made meanwhile. values: what the server now has. */
 export function unsavedAfter(draft, sent, fields, values) {
   return Object.fromEntries(fields.filter(({ name }) => name in draft && draft[name] !== sent[name])

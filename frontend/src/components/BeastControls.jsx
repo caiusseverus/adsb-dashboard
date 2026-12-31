@@ -42,7 +42,7 @@ export default function BeastControls({ saved, draft, edit }) {
           <div>
             <strong>Message filters</strong>
             {toggle('BEAST_DF_FILTER')}
-            {options.BEAST_DF_FILTER && <small>This removes Comm-B messages and limits radar analysis.</small>}
+            {options.BEAST_DF_FILTER && <small>This also stops altitude, squawk and Comm-B replies. Aircraft without ADS-B then have no altitude or squawk, and radar analysis is limited.</small>}
             {toggle('BEAST_MODE_AC')}
             {options.BEAST_MODE_AC && <small>The dashboard discards Mode A/C messages.</small>}
             {toggle('BEAST_CLASSIC')}

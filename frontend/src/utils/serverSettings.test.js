@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fieldText, fieldValue, inLabels, unsavedAfter } from './serverSettings.js'
+import { RECEIVER_FIELDS, draftAfter, fieldText, fieldValue, inLabels, unsavedAfter } from './serverSettings.js'
 
 test('Hours are shown for seconds and sent back as seconds', () => {
   const hours = { type: 'number', per: 3600 }
@@ -27,4 +27,16 @@ test('What was typed during a save, or before a secret was removed, stays unsave
   const values = { A: 'one', B: 'two', C: 'old' }
   assert.deepEqual(unsavedAfter({ A: ' one ', B: 'newer' }, { A: ' one ', B: 'two' }, fields, values), { B: 'newer' })
   assert.deepEqual(unsavedAfter({ A: 'x', C: 'old' }, {}, fields, values), { A: 'x' })
+})
+
+test('Commands to a Beast stop at another address or port, and are as saved once that edit is undone', () => {
+  const field = name => RECEIVER_FIELDS.find(f => f.name === name)
+  const values = { BEAST_HOST: 'pi', BEAST_PORT: 40005, BEAST_CONTROL: true, BEAST_CLASSIC: false }
+  const edits = (draft, list, options) => list.reduce((d, [name, value]) => draftAfter(d, field(name), value, values, { receiver: true, ...options }), draft)
+  assert.deepEqual(edits({}, [['BEAST_HOST', 'pix']]), { BEAST_HOST: 'pix', BEAST_CONTROL: false })
+  assert.deepEqual(edits({}, [['BEAST_HOST', 'pix'], ['BEAST_HOST', 'pi']]), {})
+  assert.deepEqual(edits({}, [['BEAST_HOST', 'pix'], ['BEAST_PORT', '1'], ['BEAST_HOST', 'pi']]), { BEAST_PORT: '1', BEAST_CONTROL: false })
+  assert.deepEqual(edits({ BEAST_DF_FILTER: true }, [['BEAST_PORT', '1'], ['BEAST_PORT', '40005']]), { BEAST_DF_FILTER: true })
+  // While another address is being saved, going back to the old one is a change of its own.
+  assert.deepEqual(edits({}, [['BEAST_HOST', 'pi']], { saving: true }), { BEAST_HOST: 'pi', BEAST_CONTROL: false, BEAST_CLASSIC: false })
 })

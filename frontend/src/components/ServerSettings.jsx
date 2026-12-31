@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import { requestJson } from '../utils/serverError'
-import { BEAST_FIELDS, CONNECTION, RECEIVER_FIELDS, fieldText, fieldValue, inLabels, unsavedAfter } from '../utils/serverSettings'
+import { BEAST_FIELDS, CONNECTION, RECEIVER_FIELDS, draftAfter, fieldText, fieldValue, inLabels, unsavedAfter } from '../utils/serverSettings'
 import { Message, NotLoaded, failed, useUnsaved } from './settingsParts'
 import BeastControls from './BeastControls'
 import styles from '../pages/SettingsPage.module.css'
@@ -47,17 +47,7 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   const valueOf = field => draft[field.name] ?? fieldText(field, data.values[field.name])
   const edit = (field, value) => {
     setMsg(null)
-    setDraft(({ [field.name]: _, ...rest }) => {
-      if (receiver && ['BEAST_HOST', 'BEAST_PORT'].includes(field.name)) {
-        // An opt-in is only valid for the address and port where it was made.
-        for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC']) {
-          if (busy === 'save' || data.values[key]) rest[key] = false
-          else delete rest[key]
-        }
-      }
-      // During a save the old value counts as an edit too: it undoes what is being saved.
-      return busy !== 'save' && value === fieldText(field, data.values[field.name]) ? rest : { ...rest, [field.name]: value }
-    })
+    setDraft(draft => draftAfter(draft, field, value, data.values, { receiver, saving: busy === 'save' }))
   }
 
   // sent: the part of the draft that the changes save
