@@ -42,6 +42,9 @@ log = logging.getLogger(__name__)
 LAG_US = 5e6
 KEEP_US = WINDOW_US + LAG_US + 5e6
 FOLLOW_US = 120e6         # an earlier place this old says nothing any more
+# The combined fit is most of the work, and right after one that found nothing the next finds nothing either, 93 times in
+# 100. So the cycle after such a one leaves it out: more than one cycle, less than two.
+COMBINE_PAUSE_US = 7.5e6
 
 
 # The worker names no radar for a burst while two on its code turn alike: some radars never got a pulse to learn from.
@@ -80,6 +83,7 @@ class LocatorCore:
         self._paths: dict[int, tuple[float, deque]] = {}  # per aircraft: measured up to, its paths
         self._past: dict[int, deque[Earlier]] = {}        # per aircraft: the places measured lately
         self._newest_us = 0.0
+        self._nothing: dict[int, float] = {}              # per aircraft: its last combined fit, if that found nothing
         self.clusters = ReplyClusters()
         self.combined = CombinedFit(receiver)
         self.contacts = Contacts()   # for the live map only: nothing here reads them
@@ -101,6 +105,7 @@ class LocatorCore:
             self._bursts.clear()
             self._paths.clear()
             self._past = {}               # a new one: a solve under way keeps the old
+            self._nothing = {}
             self._newest_us = 0.0
             self._unlearnt.clear()
             self._unpaired.clear()
@@ -160,8 +165,14 @@ class LocatorCore:
                     past.popleft()
                 if not past:
                     del self._past[icao]
+            until = self._newest_us - LAG_US
+            self._nothing = {i: us for i, us in self._nothing.items() if abs(until - us) < COMBINE_PAUSE_US}
         self.clusters.prune(self._newest_us)
         self.combined.prune(self._newest_us)
+
+    def _paused(self, icao: int, until: float) -> bool:
+        """Did its last combined fit find nothing, just before this moment? The same moment may be asked about again."""
+        return 0 < until - self._nothing.get(icao, until) < COMBINE_PAUSE_US
 
     def heard(self) -> dict[int, int]:
         """How many bursts each aircraft sent in the time a solve looks at, or since."""
@@ -257,7 +268,7 @@ class LocatorCore:
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
                use_past: bool = True, use_combined: bool = True) -> Fix:
         """The aircraft's place LAG_US ago. A use_ that is False leaves that out, to compare."""
-        kept = self._past                 # clear() makes a new one
+        kept, nothing = self._past, self._nothing  # clear() makes new ones
         beams, moved = self.store.beams(), self.store.moved()
         until = self._newest_us - LAG_US
         since = until - WINDOW_US
@@ -303,12 +314,18 @@ class LocatorCore:
                                guesses)
         if guesses and fix.lat is not None and fix.basis != "carried":
             paths = paths + borne_out(guesses, fix, radars, self.receiver, height_km)
-        if use_combined and fix.grade != "good" and not fix.doubted:  # a doubted one is still the better of the two
+        # A doubted one is still the better of the two.
+        if use_combined and fix.grade != "good" and not fix.doubted and not self._paused(icao, until):
             with self._lock:  # one from before all that is measured here, so the two share nothing
                 past = kept.get(icao, ()) if use_past else ()
                 earlier = next((e for e in reversed(past) if e.us <= since), None)
-            fix = self._combine(icao, until, height_km, bearings, paths, radars, hints, earlier,
-                                None if fix.lat is None else fix.error_km) or fix
+            combined = self._combine(icao, until, height_km, bearings, paths, radars, hints, earlier,
+                                     None if fix.lat is None else fix.error_km)
+            if combined:
+                fix = combined
+                nothing.pop(icao, None)
+            else:
+                nothing[icao] = until
         if self._past is not kept:
             raise EvidenceCleared
         return fix

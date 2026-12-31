@@ -944,6 +944,69 @@ def test_the_combined_fit_never_touches_a_good_place(locator, monkeypatch):
     assert core.locate(HIDDEN, HEIGHT, use_combined=False).basis == "carried"
 
 
+def test_after_a_combined_fit_that_found_nothing_the_next_cycle_leaves_it_out(locator, monkeypatch):
+    core, asked, found = locator.core, [], None
+    monkeypatch.setattr(core.combined, "place", lambda key, *_: asked.append(key) or found)
+    monkeypatch.setattr(aircraft_locator, "solve", lambda *_: Fix("none", "no_measurement"))
+
+    def tried(icao=HIDDEN):
+        before = len(asked)
+        core.locate(icao, HEIGHT, use_past=False)
+        return len(asked) > before
+
+    assert tried() and tried()               # the same moment, to compare two ways
+    found = reply_place(core)
+    assert tried()
+    found = None
+    core._newest_us += 5e6
+    assert tried()                           # the last one at that moment did find it
+    steps = []
+    for _ in range(4):
+        core._newest_us += 5e6
+        core.prune()
+        steps.append(tried())
+    assert steps == [False, True, False, True]
+    core._newest_us += 5e6
+    assert tried(0xABCDEF) and not tried()   # each aircraft for itself
+    core._newest_us += 12e6
+    assert tried()                           # it waited for its turn meanwhile
+    found = reply_place(core)
+    core._newest_us += 10e6
+    assert tried()
+    core._newest_us += 5e6
+    assert tried()                           # one that is found is followed every cycle
+    found = None
+    core._newest_us += 5e6
+    assert tried()
+    core._newest_us -= 60e6                  # the receiver's clock started again
+    assert tried()
+
+
+def test_what_a_combined_fit_did_not_find_is_forgotten_with_the_evidence(locator, monkeypatch):
+    core, newest = locator.core, locator.core.newest_us
+    monkeypatch.setattr(core.combined, "place", lambda *_: None)
+    monkeypatch.setattr(aircraft_locator, "solve", lambda *_: Fix("none", "no_measurement"))
+    core.locate(HIDDEN, HEIGHT)
+    assert core._nothing
+    core.clear()
+    assert not core._nothing
+
+    def cleared_meanwhile(*_):
+        core.clear()
+    core._newest_us = newest
+    monkeypatch.setattr(core.combined, "place", cleared_meanwhile)
+    with pytest.raises(aircraft_locator.EvidenceCleared):
+        core.locate(HIDDEN, HEIGHT)
+    assert not core._nothing                 # nothing of the time before holds back the first fit after it
+
+    core._newest_us = newest
+    monkeypatch.setattr(core.combined, "place", lambda *_: None)
+    core.locate(HIDDEN, HEIGHT)
+    core._newest_us += 8e6
+    core.prune()
+    assert not core._nothing
+
+
 def test_the_combined_fit_never_touches_a_doubted_place(locator, monkeypatch):
     """It would come from the same measurements, and say less error than is known of them."""
     core, asked = locator.core, []
