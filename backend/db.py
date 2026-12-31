@@ -25,6 +25,7 @@ from uuid import uuid4
 import numpy as np
 
 import commb_store
+import coverage_days
 import freshness
 import config
 import pre_update
@@ -38,7 +39,6 @@ from radar import (fit_comparison, locate_record, pair_place, pair_place_record,
                    pulse_record)
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
-from utils_geo import EARTH_RADIUS_NM
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +58,6 @@ RECEIVER_MINUTES_RETENTION_DAYS = 365
 _HEATMAP_OPTIONS_MAX_AGE_S = 3600
 # One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
 _COVERAGE_BY_AIRCRAFT = "CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts ON coverage_samples(icao, ts)"
-_FLOW_BLOCK_ROWS = 50_000
-_FLOW_COLUMNS = 1 << 20  # more than the cells in a full circle of longitude at any grid size offered
 QUALITY_METRICS = (
     "signal_measured", "signal_missing", "signal_zero", "signal_max",
     "signal_levels", "signal_dominant", "alt25", "alt100",
@@ -498,6 +496,7 @@ class StatsDB:
             gps_record.ensure_schema(conn)
             commb_store.ensure_schema(conn)
             freshness.ensure_schema(conn)
+            coverage_days.ensure_schema(conn)
             mlat_delay_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} {'INTEGER' if name in QUALITY_METRICS else 'REAL'}"
@@ -1492,6 +1491,10 @@ class StatsDB:
                         rows.append(row)
         return sorted(rows, key=lambda row: row["date"]), len(missing) > 1
 
+    def prepare_coverage_day(self) -> bool:
+        """Summarise at most one finished UTC day for the flow map and Directions, newest first."""
+        return coverage_days.prepare_one(self._connect())
+
     def backfill_us_mil_years(self) -> None:
         """Set year from FY serial number for US military aircraft lacking a manufacture year."""
         with self._connect() as conn:
@@ -1599,6 +1602,7 @@ class StatsDB:
             gps_record.prune(conn)
             commb_store.prune(conn)
             freshness.prune(conn)
+            coverage_days.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
@@ -3715,40 +3719,12 @@ class StatsDB:
                     "max_count": 0, "grid_deg": grid_deg,
                     "receiver_lat": None, "receiver_lon": None}
 
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-        rlat = config.RECEIVER_LAT
-        rlon = config.RECEIVER_LON
-        sin_rlat, cos_rlat = math.sin(math.radians(rlat)), math.cos(math.radians(rlat))
-
-        # A month is millions of samples: take them a block at a time and keep only the
-        # count per cell. A cell is one number, its row times _FLOW_COLUMNS plus its column.
-        key, total = np.empty(0, np.int64), np.empty(0)
-        with self._connect() as conn:
-            cursor = conn.cursor()
-            cursor.row_factory = None
-            cursor.execute("""
-                SELECT bearing_deg, range_nm
-                FROM coverage_samples
-                WHERE ts >= ? AND range_nm > 0
-            """, (cutoff,))
-            while block := cursor.fetchmany(_FLOW_BLOCK_ROWS):
-                bearing, r_nm = np.array(block, dtype=float).T
-                # utils_geo.destination_point, for a whole block at once.
-                b_rad, angle = np.radians(bearing), r_nm / EARTH_RADIUS_NM
-                sin_lat = sin_rlat * np.cos(angle) + cos_rlat * np.sin(angle) * np.cos(b_rad)
-                lat = np.degrees(np.arcsin(sin_lat))
-                lon = rlon + np.degrees(np.arctan2(np.sin(b_rad) * np.sin(angle) * cos_rlat,
-                                                   np.cos(angle) - sin_rlat * sin_lat))
-                cell = (np.floor(lat / grid_deg).astype(np.int64) * _FLOW_COLUMNS
-                        + np.floor(lon / grid_deg).astype(np.int64) + _FLOW_COLUMNS // 2)
-                seen, count = np.unique(cell, return_counts=True)
-                key, where = np.unique(np.concatenate([key, seen]), return_inverse=True)
-                total = np.bincount(where, weights=np.concatenate([total, count]))
-
-        rows, columns = np.divmod(key, _FLOW_COLUMNS)
+        rlat, rlon = config.RECEIVER_LAT, config.RECEIVER_LON
+        now = int(datetime.now(timezone.utc).timestamp())
+        rows, columns, total = coverage_days.flow_cells(self._connect(), now - days * 86400, now, grid_deg)
         cells = [
-            [round(row * grid_deg, 5), round((column - _FLOW_COLUMNS // 2) * grid_deg, 5), count]
-            for row, column, count in zip(rows.tolist(), columns.tolist(), total.astype(int).tolist())
+            [round(row * grid_deg, 5), round(column * grid_deg, 5), count]
+            for row, column, count in zip(rows.tolist(), columns.tolist(), total.tolist())
         ]
         return {
             "cells": cells,

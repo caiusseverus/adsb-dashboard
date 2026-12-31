@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 import config
-import db as db_module
+import coverage_days
 import main
 from db import StatsDB
 from utils_geo import destination_point
@@ -81,7 +81,7 @@ def test_flow_counts_every_sample_once_in_its_cell(db, monkeypatch, place, grid)
     lat0, lon0 = place
     monkeypatch.setattr(config, "RECEIVER_LAT", lat0)
     monkeypatch.setattr(config, "RECEIVER_LON", lon0)
-    monkeypatch.setattr(db_module, "_FLOW_BLOCK_ROWS", 70)
+    monkeypatch.setattr(coverage_days, "_BLOCK_ROWS", 70)
     rng = random.Random(1)
     samples = [(NOW - 60 - i, "ABC123", rng.uniform(0, 360), rng.choice([3, 40, 250]) * rng.random() + 0.1,
                 None, None, 0) for i in range(300)]

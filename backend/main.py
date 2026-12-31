@@ -2279,7 +2279,8 @@ async def _backfill_receiver_history() -> None:
     await asyncio.sleep(1)
     while True:
         try:
-            changed = await asyncio.to_thread(stats_db.backfill_receiver_history_day)
+            changed = (await asyncio.to_thread(stats_db.backfill_receiver_history_day)
+                       or await asyncio.to_thread(stats_db.prepare_coverage_day))
         except Exception:
             log.exception("Receiver history backfill failed")
             changed = False

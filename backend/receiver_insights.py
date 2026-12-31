@@ -1,5 +1,4 @@
 """Receiver comparisons. UTC, with legacy combined traffic kept separate."""
-from collections import defaultdict
 from functools import lru_cache
 from statistics import median
 import time
@@ -9,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from db import stats_db
 import config
+import coverage_days
 import freshness
 import page_queries
 from receiver_raster import _events
@@ -241,50 +241,19 @@ async def reference(response: Response):
     return await page_queries.run(_at_now, _reference)
 
 
-def _direction_bins(db, start, end, band):
-    """5 nm histograms by 24-hour period from start and bearing, excluding network positions."""
-    bins = defaultdict(list)
-    with db._connect() as conn:
-        # SQLite sorts what it groups in memory: a day at a time takes 7 MB, a month at once 200.
-        for day in range(start, end, _DAY):
-            for sector, bucket, n in conn.execute("""
-                SELECT CAST(bearing_deg / 10 AS INTEGER) AS sector,
-                       CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
-                FROM coverage_samples
-                WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
-                  AND bearing_deg >= 0 AND bearing_deg < 360
-                  AND (? = 'all' OR (? = 'low' AND altitude < 10000)
-                       OR (? = 'high' AND altitude >= 25000))
-                GROUP BY sector, bucket ORDER BY sector, bucket
-            """, (day, min(day + _DAY, end), config.MAX_RANGE_NM, band, band, band)):
-                bins[day, sector].append((bucket * 5 + 2.5, n))
-    result = defaultdict(list)
-    for (_, sector), hist in bins.items():
-        total = sum(n for _, n in hist)
-        cumulative = 0
-        for distance, n in hist:
-            cumulative += n
-            if cumulative * 100 >= total * 95:
-                result[sector].append((distance, total))
-                break
-    return result
-
-
-@lru_cache(maxsize=6)
-def _prior_directions(db, midnight, band):
-    return _direction_bins(db, midnight - 30 * _DAY, midnight, band)
-
-
 @lru_cache(maxsize=6)
 def _directions(db, end, band):
     # Whole periods only: part of today against full days looks like a loss of range every
     # morning. The earlier days end where the last 24 hours cannot reach them.
     start = end - _DAY
-    previous = _prior_directions(db, start // _DAY * _DAY, band)
-    current = _direction_bins(db, start, end, band)
+    midnight = start // _DAY * _DAY
+    with db._connect() as conn:
+        previous = coverage_days.daily_directions(conn, midnight - 30 * _DAY, midnight, band)
+        current = {sector: (distance, count) for sector, distance, count
+                   in coverage_days.read_directions(conn, start, end, band)}
     result = []
     for sector in range(36):
-        value, samples = current.get(sector, [(None, 0)])[0]
+        value, samples = current.get(sector, (None, 0))
         history = [distance for distance, count in previous.get(sector, []) if count >= 20]
         base = median(history) if history else None
         delta = value - base if samples >= 20 and len(history) >= 3 else None
