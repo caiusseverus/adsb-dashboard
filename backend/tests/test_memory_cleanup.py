@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import threading
 
 import pytest
 
@@ -46,3 +47,20 @@ def test_the_full_clean_up_is_held_off_and_made_hourly_where_python_allows_it(mo
 def test_the_log_shows_each_one():
     import main  # noqa: F401  which says what is logged
     assert memory_cleanup.log.isEnabledFor(logging.INFO)
+
+
+def test_freed_memory_is_given_back_every_minute_off_the_event_loop(monkeypatch):
+    waits, given = [], []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 3:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(memory_cleanup.asyncio, "sleep", sleep)
+    monkeypatch.setattr(memory_cleanup, "malloc_trim", lambda pad: given.append((pad, threading.current_thread())))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(memory_cleanup.give_back())
+    assert waits == [memory_cleanup.GIVE_BACK_S] * 3
+    assert [pad for pad, _ in given] == [0, 0] and all(t is not threading.main_thread() for _, t in given)
+    monkeypatch.setattr(memory_cleanup, "malloc_trim", None)
+    asyncio.run(memory_cleanup.give_back())      # a system without it: nothing to do

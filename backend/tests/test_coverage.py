@@ -1,6 +1,9 @@
 """Coverage budgets, comparison boundaries and replay source attribution."""
 
+import asyncio
+import json
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,6 +88,32 @@ def test_replay_source_is_stable_when_track_changes(buffer):
     assert [p[4] for p in result['tracks'][0]['points']] == [0, 0, 1]
 
 
+def test_packed_points_come_back_as_they_were_shown(buffer):
+    given = [(0.05, 0.04, 1), (0.15, 0.25, 25), (359.96, 249.95, 45000), (89.95, 1234.5, 12025.0), (12, 7, 60000), (360, 9173.1, 2**31)]
+    for n, (bearing, range_nm, alt) in enumerate(given):
+        buffer.record([(900 + 10 * n, 'ABC001', bearing, range_nm, alt, True, False, 'A320', None, 'Op', n % 2)])
+    for n, (range_nm, alt) in enumerate([(5.0, None), (5.0, 0), (5.0, -100), (0.0, 5000)]):   # never shown
+        buffer.record([(960 + 10 * n, 'ABC001', 90.0, range_nm, alt, True, False, 'A320', None, 'Op', False)])
+    assert buffer.stats()['total_points'] == 10
+    track, = buffer.query_tracks(900, 1000)['tracks']
+    assert track['points'] == [[10 * n, round(b, 1), round(r, 1), min(int(a), 2**31 - 1), n % 2] for n, (b, r, a) in enumerate(given)]
+    assert [type(v) for v in track['points'][0]] == [int, float, float, int, int]
+    assert track['military'] is True and track['type_code'] == 'A320'
+
+
+def test_replay_answer_is_made_off_the_event_loop(buffer, monkeypatch):
+    import coverage
+    asked = []
+    read, encode = buffer.query_tracks, coverage.orjson.dumps
+    monkeypatch.setattr(coverage, 'orjson', SimpleNamespace(
+        dumps=lambda answer: asked.append(threading.current_thread()) or encode(answer)))
+    buffer.record([sample(960), sample(970)])
+    answer = asyncio.run(coverage.coverage_timelapse_hires(700, 1000))
+    body = json.loads(answer.body)
+    assert body.pop('max_range_nm') == coverage.config.MAX_RANGE_NM
+    assert body == read(700, 1000) and asked[0] is not threading.main_thread()
+
+
 def test_inactive_aircraft_expire_even_without_cap_or_traffic(buffer):
     buffer.record([sample(950), sample(960)])
     buffer.time.time = lambda: 1100
@@ -138,8 +167,6 @@ def test_coverage_writers_use_fix_source():
 
 
 def test_timelapse_response_keeps_track_order_metadata_and_shape(database, monkeypatch):
-    import asyncio
-    import json
     import coverage
     with database._connect() as conn:
         conn.execute("DELETE FROM aircraft_registry")

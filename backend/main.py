@@ -2378,6 +2378,7 @@ async def lifespan(app: FastAPI):
     _bg(updates.daily_check())
     _bg(_housekeeping_loop())
     _bg(memory_cleanup.hourly())
+    _bg(memory_cleanup.give_back())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
     _db_writer_task = _bg(_db_writer())

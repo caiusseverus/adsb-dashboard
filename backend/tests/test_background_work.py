@@ -196,7 +196,7 @@ def test_cap_drops_the_oldest_points_and_warns_once(monkeypatch, caplog):
             batch = [(ts, f"AC{n}", 90, 10, 5000, False, False, None, None, None, False) for n in range(step % 7)]
             hires_buffer.record(batch)
             everything += [(ts, sample[1]) for sample in batch]
-            left = sorted((p[0], icao) for icao, dq in hires_buffer._tracks.items() for p in dq)
+            left = sorted((ts, icao) for icao, track in hires_buffer._tracks.items() for ts in track[::hires_buffer.WORDS])
             assert len(left) == hires_buffer._total_points == min(25, len(everything))
             assert [ts for ts, _ in left] == [ts for ts, _ in everything[-25:]]
         hires_buffer.record([(900, f"X{n}", 90, 10, 5000, False, False, None, None, None, False) for n in range(40)])

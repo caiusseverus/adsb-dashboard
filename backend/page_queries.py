@@ -6,9 +6,10 @@ threads of their own: the rest wait their turn, and live work never waits behind
 Requests for the same thing at the same time share one read.
 """
 import asyncio
-import ctypes
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+
+from memory_cleanup import malloc_trim as _malloc_trim
 
 # These reads mostly wait for the same interpreter lock, so more at once is slower: 24 heavy
 # ones took 16 s one at a time, 27 s two at a time and over 65 s three at a time. Two, so that
@@ -18,11 +19,6 @@ _IDLE_S = 5.0
 
 _pool = ThreadPoolExecutor(THREADS, thread_name_prefix="page-query")
 _running: dict[tuple, asyncio.Future] = {}
-
-try:
-    _malloc_trim = ctypes.CDLL(None).malloc_trim
-except (AttributeError, OSError, TypeError):  # only the GNU C library has it
-    _malloc_trim = None
 
 
 def _done(loop, key) -> None:

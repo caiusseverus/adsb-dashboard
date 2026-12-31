@@ -14,6 +14,7 @@ import orjson
 from fastapi import APIRouter, HTTPException, Query, Response
 from db import stats_db
 import config
+import hires_buffer
 import page_queries
 from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
 
@@ -235,22 +236,25 @@ async def coverage_airports(
     return Response(body, media_type="application/json")
 
 
+def _hires_body(start_ts: int, end_ts: int) -> bytes:
+    result = hires_buffer.query_tracks(start_ts, end_ts)
+    result["max_range_nm"] = config.MAX_RANGE_NM
+    return orjson.dumps(result)
+
+
 @router.get("/timelapse_hires")
 async def coverage_timelapse_hires(
-    start_ts: int = Query(..., description="Unix timestamp — window start"),
-    end_ts:   int = Query(..., description="Unix timestamp — window end"),
-) -> dict:
+    start_ts: int = Query(..., ge=0, le=2**32, description="Unix timestamp — window start"),
+    end_ts:   int = Query(..., ge=0, le=2**32, description="Unix timestamp — window end"),
+) -> Response:
     """High-resolution replay from the in-memory buffer with policy-dependent retention.
     Falls back gracefully to sparse data if the server recently restarted.
     Same response format as /timelapse."""
-    import hires_buffer
     if end_ts - start_ts > 90_000:
         raise HTTPException(status_code=400, detail="Window exceeds 25 hours")
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
-    result = await page_queries.run(hires_buffer.query_tracks, start_ts, end_ts)
-    result["max_range_nm"] = config.MAX_RANGE_NM
-    return result
+    return Response(await page_queries.run(_hires_body, start_ts, end_ts), media_type="application/json")  # as below
 
 
 def _timelapse_body(start_ts: int, end_ts: int) -> bytes:

@@ -1,4 +1,5 @@
 """Each radar's own timing, kept for the radar page (stage 4b-2)."""
+import sys
 import asyncio
 import json
 import shutil
@@ -246,3 +247,12 @@ def test_a_burst_without_a_beam_to_miss_still_had_a_position():
     timing.on_burst(burst(1, "sole", (2, None, False)) | {"la": 1.0, "lo": 2.0})
     timing.on_burst(burst(2, "sole", (2, None, False)))
     assert timing.timing(2)["population"]["no_position"] == 1
+
+
+def test_a_kept_burst_reads_back_as_it_came():
+    from radar.radar_timing import _pack, _unpack
+    for burst in ((1, 1798729408.123456, 86400e6 + 0.0833, 0xFFFFFF, -179.99999999, "sorted", True, True),
+                  (2**40, 0.5, 0.0, 0, None, "", False, True), (3, 1.0, 2.5, 5, 0.0, "a new route", True, False)):
+        kept = _pack(*burst)
+        assert _unpack(kept) == burst and isinstance(_unpack(kept)[6], bool)
+        assert sys.getsizeof(kept) < 80

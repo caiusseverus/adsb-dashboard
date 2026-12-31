@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import secrets
 import statistics
+import struct
 import threading
 import time
 from collections import deque
@@ -46,15 +47,33 @@ ROUTES = ("sorted", "sole", "gated", "seeded")
 @dataclass
 class _Radar:
     syncs: deque = field(default_factory=deque)    # dicts, oldest first
-    bursts: deque = field(default_factory=deque)   # tuples, see _BURST
+    bursts: deque = field(default_factory=deque)   # packed, see _pack
     frames: deque = field(default_factory=lambda: deque(maxlen=MAX_FRAMES))
     seq: int = 0
     epoch: str = field(default_factory=lambda: secrets.token_hex(16))
     last_seen: float = 0.0
 
 
-# A kept burst: (seq, wall ts, arrival_us, icao, miss_deg or None, route, lane usable then)
+# A burst as it is read: (seq, wall ts, arrival_us, icao, miss_deg or None, route, lane usable then, placed)
 _BURST = ("seq", "ts", "arrival_us", "icao", "residual_deg", "route", "usable")
+# As it is kept: there can be half a million, so 80 bytes each, half of what they took as Python objects.
+_KEPT = struct.Struct("<qddIdBB")
+_KEPT_TS = struct.Struct("<8xd")
+_NO_MISS = float("nan")
+_route_names: list[str] = []   # the few the worker uses, by their number in a kept burst
+
+
+def _pack(seq, ts, arrival_us, icao, miss, route, usable, placed) -> bytes:
+    if route not in _route_names:
+        _route_names.append(route)
+    return _KEPT.pack(seq, ts, arrival_us, icao, _NO_MISS if miss is None else miss, _route_names.index(route),
+                      usable | placed << 1)
+
+
+def _unpack(kept: bytes) -> tuple:
+    seq, ts, arrival_us, icao, miss, route, flags = _KEPT.unpack(kept)
+    return (seq, ts, arrival_us, icao, None if miss != miss else miss, _route_names[route], bool(flags & 1),
+            bool(flags & 2))
 
 
 def _sync_entry(sync: dict) -> dict:
@@ -148,10 +167,10 @@ class RadarTiming:
                         miss = None
                 radar = self._radar(radar_id, now)
                 radar.seq += 1
-                radar.bursts.append((radar.seq, now, arrival_us, icao, miss, route, bool(lane.get("u")), placed))
+                radar.bursts.append(_pack(radar.seq, now, arrival_us, icao, miss, route, bool(lane.get("u")), placed))
                 self.counts["burst_lanes"] += 1
                 bursts = radar.bursts
-                while bursts and (len(bursts) > MAX_BURSTS or bursts[0][1] < now - BURST_WINDOW_S):
+                while bursts and (len(bursts) > MAX_BURSTS or _KEPT_TS.unpack_from(bursts[0])[0] < now - BURST_WINDOW_S):
                     bursts.popleft()
 
     def on_radar_frame(self, frame: dict) -> None:
@@ -204,9 +223,10 @@ class RadarTiming:
                 syncs, bursts, frames, seq, epoch = [], [], [], 0, None
             else:
                 syncs = [_sync_entry(s) for s in radar.syncs if s["ts"] is None or s["ts"] >= now - history_s]
-                bursts = [b for b in radar.bursts if b[1] >= now - window_s]
+                bursts = list(radar.bursts)
                 frames = [dict(f) for f in radar.frames]
                 seq, epoch = radar.seq, radar.epoch
+        bursts = [b for b in map(_unpack, bursts) if b[1] >= now - window_s]
         first_seq = bursts[0][0] if bursts else seq + 1
         delta = bool(since_seq) and epoch is not None and cursor_epoch == epoch and first_seq - 1 <= since_seq <= seq
         reset = bool(since_seq) and not delta

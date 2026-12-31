@@ -8,6 +8,9 @@ timelapse player when data is available.
 
 Thread-safe: a single Lock guards all state.
 
+A point is three numbers of 4 bytes, so half a day of a busy sky takes about
+10 MB; as Python objects it took 150.
+
 Memory controls (both in Settings):
   HIRES_MAX_AGE_S   — retention window (default 12 h)
   HIRES_MAX_POINTS  — global hard cap on total stored points (default: disabled).
@@ -20,7 +23,9 @@ import heapq
 import logging
 import time
 import threading
-from collections import deque
+from array import array
+
+import numpy as np
 
 import config
 from db import StatsDB   # for _get_type_group_idx (staticmethod, no DB I/O)
@@ -32,11 +37,24 @@ HIRES_MAX_AGE_S  = config.HIRES_MAX_AGE_S   # retention window
 HIRES_MAX_POINTS = config.HIRES_MAX_POINTS  # global point cap; set_max_points changes it
 
 _lock         = threading.Lock()
-_tracks:      dict[str, deque] = {}   # icao → deque of (ts, bearing, range, alt, mlat)
+_tracks:      dict[str, array] = {}   # icao → its points one after the other, WORDS numbers each (see _packed)
 _meta:        dict[str, dict]  = {}   # icao → {military, interesting, type_code, type_category, operator}
 _last_ts:     dict[str, int]   = {}   # icao → last recorded ts (rate-limiter)
 _total_points: int = 0                # running total across all deques
 _cap_logged:   bool = False           # warn once, until well below the cap again
+
+WORDS = 3
+_RANGE_BITS = 20                      # a bearing needs 12; this reaches five times round the earth
+assert array("I").itemsize == 4
+
+
+def _packed(ts: int, bearing: float, range_nm: float, alt: float | None, mlat: bool) -> tuple[int, int, int]:
+    """Time; bearing and range in tenths, as they are shown; altitude and whether it came from MLAT.
+
+    Without a range or altitude above zero a point is never shown: its altitude is kept as 0."""
+    height = min(int(alt), 0x7FFFFFFF) if alt is not None and alt > 0 and range_nm else 0  # nonsense must still fit
+    bearing, range_nm = (round(round(value, 1) * 10) for value in (bearing, range_nm))
+    return ts, bearing << _RANGE_BITS | range_nm, height << 1 | bool(mlat)
 
 
 def record(samples: list[tuple]) -> None:
@@ -71,7 +89,7 @@ def record(samples: list[tuple]) -> None:
             accepted = accepted[-HIRES_MAX_POINTS:]
 
         for ts, icao, bearing, range_nm, alt, military, interesting, tc, tcat, operator, mlat in accepted:
-            _tracks.setdefault(icao, deque()).append((ts, bearing, range_nm, alt, int(bool(mlat))))
+            _tracks.setdefault(icao, array("I")).extend(_packed(ts, bearing, range_nm, alt, mlat))
             _total_points += 1
             _meta[icao] = {
                 "military":      bool(military),
@@ -102,20 +120,20 @@ def _make_room_locked(incoming: int) -> None:
         )
         _cap_logged = True
     # One pass over the aircraft per batch, then only the ones that lose a point.
-    oldest = [(dq[0][0], n, dq) for n, dq in enumerate(_tracks.values()) if dq]
+    oldest = [(track[0], n, track) for n, track in enumerate(_tracks.values()) if track]
     heapq.heapify(oldest)
     for _ in range(excess):
-        _, n, dq = oldest[0]
-        dq.popleft()
-        if dq:
-            heapq.heapreplace(oldest, (dq[0][0], n, dq))
+        _, n, track = oldest[0]
+        del track[:WORDS]
+        if track:
+            heapq.heapreplace(oldest, (track[0], n, track))
         else:
             heapq.heappop(oldest)
     _total_points -= excess
 
 
 def _remove_empty_locked() -> None:
-    for icao in [key for key, dq in _tracks.items() if not dq]:
+    for icao in [key for key, track in _tracks.items() if not track]:
         del _tracks[icao]
         _meta.pop(icao, None)
         _last_ts.pop(icao, None)
@@ -124,10 +142,13 @@ def _remove_empty_locked() -> None:
 def _prune_locked(cutoff: int) -> int:
     global _total_points
     before = _total_points
-    for dq in _tracks.values():
-        while dq and dq[0][0] < cutoff:
-            dq.popleft()
-            _total_points -= 1
+    for track in _tracks.values():
+        old = 0
+        while old < len(track) and track[old] < cutoff:
+            old += WORDS
+        if old:
+            del track[:old]
+            _total_points -= old // WORDS
     if before != _total_points:
         _remove_empty_locked()
     return before - _total_points
@@ -184,18 +205,19 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
     Only tracks with >= 2 points in the window are included.
     """
     with _lock:
-        # Snapshot under lock; deques are copied as lists so we release quickly
-        snapshot = {icao: list(dq) for icao, dq in _tracks.items()}
+        # Copied under the lock, so that it is released quickly
+        snapshot = {icao: track.tobytes() for icao, track in _tracks.items()}
         meta_snap = dict(_meta)
         interval_s = HIRES_INTERVAL_S
 
     tracks = []
-    for icao, pts in snapshot.items():
-        window = [
-            [ts - start_ts, round(b, 1), round(r, 1), int(a), mlat]
-            for ts, b, r, a, mlat in pts
-            if start_ts <= ts <= end_ts and a is not None and r and a > 0
-        ]
+    for icao, packed in snapshot.items():
+        ts, place, height = np.frombuffer(packed, "u4").reshape(-1, WORDS).T.astype("i8")
+        shown = (ts >= start_ts) & (ts <= end_ts) & (height > 1)
+        ts, place, height = ts[shown], place[shown], height[shown]
+        window = [list(point) for point in zip(
+            (ts - start_ts).tolist(), ((place >> _RANGE_BITS) / 10).tolist(), ((place & (1 << _RANGE_BITS) - 1) / 10).tolist(),
+            (height >> 1).tolist(), (height & 1).tolist())]
         if len(window) < 2:
             continue
         m = meta_snap.get(icao, {})
