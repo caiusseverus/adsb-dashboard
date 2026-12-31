@@ -5,7 +5,7 @@ import { describeEventLosses, describeRadarOff, stillLosing } from './radarEvent
 
 const none = {
   radar_events_total: 0, decoder_queue_messages: 0, radar_queue_events: 0,
-  client_queue_events: 0, client_write_events: 0,
+  client_queue_events: 0, client_write_events: 0, worker_output_messages: 0,
 }
 
 test('shows nothing without losses or without a report', () => {
@@ -19,6 +19,15 @@ test('lists only the stages that lost data', () => {
     title: 'Radar data is being lost: the system is overloaded',
     detail: '14,275 in the radar queue · 3 while being sent to the radar service',
   })
+})
+
+test('results lost on the way back are shown, without blaming a busy system', () => {
+  assert.deepEqual(describeEventLosses({ ...none, worker_output_messages: 1200 }), {
+    title: 'Radar data is being lost: the link to the radar service is failing or too slow',
+    detail: '1,200 results on the way back from the radar service',
+  })
+  assert.equal(stillLosing({ ...none, worker_output_messages: 4 }, { ...none, worker_output_messages: 5 }), true)
+  assert.equal(stillLosing({ ...none, worker_output_messages: null }, { ...none, worker_output_messages: 5 }), false, 'not reported before')
 })
 
 test('a loss counts as going on only while its figures grow', () => {

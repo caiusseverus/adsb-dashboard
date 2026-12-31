@@ -286,6 +286,7 @@ func TestHealthRoundTrip(t *testing.T) {
 		BurstsFired:   89_000,
 		FramesEmitted: 4_200,
 		ActiveIIDs:    3,
+		WriterLost:    12,
 	}
 	got := roundTrip(t, orig).(*protocol.Health)
 	if !reflect.DeepEqual(got, orig) {

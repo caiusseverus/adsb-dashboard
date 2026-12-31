@@ -12,6 +12,7 @@ def test_event_losses_total_counts_radar_events_only():
         client_stats={
             "radar_events_dropped_total": 7,
             "radar_events_write_failed_total": 3,
+            "latest_health": {"wlo": 9},
         },
     )
     assert losses == {
@@ -20,7 +21,13 @@ def test_event_losses_total_counts_radar_events_only():
         "radar_queue_events": 14_275,
         "client_queue_events": 7,
         "client_write_events": 3,
+        "worker_output_messages": 9,
     }
+
+
+def test_worker_output_losses_are_unknown_until_reported():
+    assert event_losses(0, 0, {"latest_health": None})["worker_output_messages"] is None
+    assert event_losses(0, 0, {"latest_health": {"up": 5.0}})["worker_output_messages"] is None
 
 
 def test_worker_load_reports_uptime_and_health_age():

@@ -1419,6 +1419,7 @@ func (e *engine) buildHealth() *protocol.Health {
 		WriterLowDepth:                   uint32(writerHealth["low_depth"]),
 		WriterNormalOldestAgeMS:          writerHealth["normal_oldest_age_ms"],
 		WriterLowOldestAgeMS:             writerHealth["low_oldest_age_ms"],
+		WriterLost:                       writerHealth["lost_total"],
 	}
 }
 

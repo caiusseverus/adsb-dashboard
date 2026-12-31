@@ -505,7 +505,21 @@ func (w *Writer) HealthSnapshot() map[string]uint64 {
 		"status_last_req_id_enqueued": uint64(status.lastReqIDEnqueued),
 		"status_last_req_id_started":  uint64(status.lastReqIDStarted),
 		"status_last_req_id_written":  uint64(status.lastReqIDWritten),
+		"lost_total":                  w.lostLocked(),
 	}
+}
+
+// lostLocked counts results that never reached the backend: the queue was full
+// or the connection was down. Health and snapshots are left out: the next one
+// replaces them.
+func (w *Writer) lostLocked() uint64 {
+	var lost uint64
+	for label, stats := range w.stats.byLabel {
+		if label != "HEALTH" && !strings.HasPrefix(label, "SNAPSHOT_RESP") {
+			lost += stats.droppedTotal + stats.skippedTotal
+		}
+	}
+	return lost
 }
 
 func (w *Writer) enqueueSingle(msg interface{}) {
@@ -674,6 +688,7 @@ func (w *Writer) run() {
 		if err := w.writeItem(conn, item, observer); err != nil {
 			slog.Warn("output: write failed", "label", item.label, "err", err)
 			w.mu.Lock()
+			w.recordDroppedLocked(item, item.messageCount())
 			if w.conn == conn {
 				w.conn = nil
 				w.dropAllPendingLocked("write_error")

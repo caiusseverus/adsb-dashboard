@@ -250,6 +250,7 @@ type Health struct {
 	WriterLowDepth                   uint32  `codec:"wld"`
 	WriterNormalOldestAgeMS          uint64  `codec:"wna"`
 	WriterLowOldestAgeMS             uint64  `codec:"wla"`
+	WriterLost                       uint64  `codec:"wlo"` // results that never reached the backend
 	// Keys qd, dc and sbs (the retired position solver's queue depth, drops and
 	// busy time) are not reused.
 }

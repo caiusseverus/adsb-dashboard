@@ -547,6 +547,51 @@ func TestWriterCloseDropsPendingMessagesCleanly(t *testing.T) {
 	}
 }
 
+type brokenConn struct{ spyConn }
+
+func (c *brokenConn) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestWriterCountsResultsThatNeverReachedTheBackend(t *testing.T) {
+	w := output.NewWriter()
+	defer w.Close()
+	lost := func() uint64 { return w.HealthSnapshot()["lost_total"] }
+
+	// Not connected: results are lost, health and snapshots are only late.
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1})
+	w.SendBurstFired(testBurst(1, 10))
+	w.SendHealth(&protocol.Health{MsgType: protocol.MsgHealth})
+	w.SendSnapshotResponses("status", "status", map[string]interface{}{"scope": "status"}, []uint32{1})
+	if got := lost(); got != 2 {
+		t.Fatalf("lost=%d want 2", got)
+	}
+
+	// The connection breaks in the middle of a write: that message is lost too.
+	w.SetConn(&brokenConn{})
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1})
+	waitFor(t, time.Second, func() bool { return lost() == 3 })
+}
+
+func TestWriterCountsResultsLostToAFullQueue(t *testing.T) {
+	w := output.NewWriter()
+	release, started := make(chan struct{}), make(chan struct{}, 1)
+	w.SetConn(&spyConn{blockRelease: release, writeStarted: started})
+	send := func() { w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1}) }
+	send()
+	<-started
+	for i := 0; i < 4096; i++ {
+		send()
+	}
+	if got := w.HealthSnapshot()["lost_total"]; got != 0 {
+		t.Fatalf("lost=%d want 0 while the queue has room", got)
+	}
+	send()
+	if got := w.HealthSnapshot()["lost_total"]; got != 1 {
+		t.Fatalf("lost=%d want 1", got)
+	}
+	close(release)
+	w.Close()
+}
+
 func testBurst(icao uint32, centroidUS float64) *protocol.BurstFired {
 	return &protocol.BurstFired{
 		MsgType:    protocol.MsgBurstFired,
