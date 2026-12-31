@@ -1,4 +1,5 @@
 """Replay read, processing and receiver clocks independently."""
+import math
 import pytest
 
 import aircraft_state as state
@@ -96,6 +97,7 @@ def test_slow_receiver_cannot_age_active_aircraft_out_of_live_window(receiver, m
     # The live feed advanced only about 5 s in 17 s of continuous reads.
     clock = [1000.0]
     monkeypatch.setattr(state.time, "time", lambda: clock[0])
+    receiver._timing_wanted_until = math.inf  # as with the Timing page open
     for second in range(150):
         clock[0] = 1000 + second
         ticks = (1 + second) * TICKS_PER_S // 3

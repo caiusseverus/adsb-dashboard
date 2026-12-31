@@ -310,6 +310,11 @@ def test_an_older_library_leaves_no_ground_speed_of_another_aircraft():
     velocity = decode_cffi._ffi.new("velocity_result_t *")
     result = decode_cffi._ffi.new("decode_result_t *")
     result.df, velocity.tc19, velocity.gs_valid, velocity.gs = 17, True, True, 510
-    assert decode_cffi._decode_result_to_dict(result, velocity)["gs"] == 510
+
+    def decoded():
+        return decode_cffi._decode_result_to_dict(
+            decode_cffi._RESULT.unpack(decode_cffi._ffi.buffer(result)), velocity)
+
+    assert decoded()["gs"] == 510
     result.df, velocity.tc19 = 20, False  # the older library touches nothing else
-    assert "gs" not in decode_cffi._decode_result_to_dict(result, velocity)
+    assert "gs" not in decoded()

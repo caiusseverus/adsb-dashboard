@@ -33,6 +33,7 @@ def test_automatic_reconnect_discards_backlog_but_keeps_ready_traffic(monkeypatc
     client_sock1, peer1 = socket.socketpair()
     client_sock2, peer2 = socket.socketpair()
     allow_reconnect = threading.Event()
+    sender_is_offline = threading.Event()
     peers = iter((client_sock1, client_sock2))
     connected_count = 0
 
@@ -49,6 +50,7 @@ def test_automatic_reconnect_discards_backlog_but_keeps_ready_traffic(monkeypatc
     def dial(_family, _kind):
         nonlocal connected_count
         if connected_count and not allow_reconnect.is_set():
+            sender_is_offline.set()
             raise ConnectionRefusedError("test keeps the worker offline")
         connected_count += 1
         return ConnectedSocket(next(peers))
@@ -80,7 +82,8 @@ def test_automatic_reconnect_discards_backlog_but_keeps_ready_traffic(monkeypatc
         client.start()
         read_until(first, lambda m: m["t"] == P.MSG_SNAPSHOT_REQ)
         peer1.shutdown(socket.SHUT_RDWR)
-        eventually(lambda: not client.is_connected())
+        # Until it dials again the sender may still wait on the queue, and would discard these itself.
+        assert sender_is_offline.wait(3) and not client.is_connected()
         client.send_radar_events([native_reply(addr, 0) for addr in range(1, stale_offered + 1)])
         offline = client.stats()
         assert offline["radar_events_seen_total"] == stale_offered

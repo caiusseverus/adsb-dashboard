@@ -183,6 +183,14 @@ class MsgSource(IntEnum):
 _CONFIRMED_ICAO_MAX    = 20_000   # LRU cap (readsb: icaoFilterAdd)
 _ICAO_FILTER_EXPIRY_S  = 60.0     # evict if not refreshed within 60 s (readsb: icaoFilterExpire)
 _AP_DFS = frozenset({0, 4, 5, 16, 20, 21})
+_SOURCE_OF_DF = tuple(
+    MsgSource.ADSB if df == 17 else MsgSource.ADSR if df == 18 else MsgSource.MODE_S_CHECKED if df == 11
+    else MsgSource.MODE_S if df in _AP_DFS else MsgSource.INVALID for df in range(32)
+)
+_TIMING_CLASS_OF_DF = tuple(map(int, _SOURCE_OF_DF))
+# The per-message record behind the Timing and Message plot pages is a fifth of the work on
+# each message, so it is only kept while a page reads it, and this long after the last read.
+_TIMING_KEEP_S = 30.0
 # DF4/5 IID attribution: attribute a DF4/5 to the IID of the most recent DF11
 # from the same aircraft, provided it arrived within this window.  30 s is
 # generous enough that a DF4 arriving just before the paired DF11 (same dwell)
@@ -1717,14 +1725,18 @@ class Aircraft:
     _held_squawk: tuple | None = field(default=None, init=False, repr=False)
 
     def _observe_field(self, name: str, ts: float, timing_ref: _TimingRef | None = None) -> bool:
+        # Several times for most messages: the receiver's clock decides within one epoch, else the wall clock.
         if timing_ref is not None:
             primary = self._field_receiver_refs.get(name)
-            if primary is not None and _measurement_interval(timing_ref, primary, 0) < 0:
+            if primary is not None and primary[0] == timing_ref[0] and primary[2] > timing_ref[2]:
                 return False
             self._field_receiver_refs[name] = timing_ref
         previous = self._field_times.get(name)
-        if previous is not None and _measurement_interval(timing_ref, previous[1], ts - previous[0]) < 0:
-            return False
+        if previous is not None:
+            before, ref = previous
+            if (ref[2] > timing_ref[2] if ref is not None and timing_ref is not None and ref[0] == timing_ref[0]
+                    else before > ts):
+                return False
         self._field_times[name] = (ts, timing_ref)
         self._field_receipts[name] = self._last_receipt_mono
         return True
@@ -2178,31 +2190,37 @@ def _mean_signal(histogram: Counter) -> float | None:
     return round(sum(raw * n for raw, n in histogram.items()) / histogram.total(), 1)
 
 
-def _plot_field(ac: Aircraft, name: str, now: float, ref: _TimingRef):
-    """A late reply cannot inherit a value measured later on the receiver clock."""
-    value = getattr(ac, name)
-    if value is None or not math.isfinite(value):
-        return None
-    heard = ac._field_times.get(name)
-    if heard is None:
-        age = now - ac._readsb_seen_ts if ac._readsb_seen_ts is not None else 0
-    else:
-        age = _measurement_interval(ref, heard[1], now - heard[0])
-    return value if 0 <= age <= _VALUE_EXPIRY_S else None
-
-
 def _plot_motion(ac: Aircraft, now: float, ref: _TimingRef):
+    """(altitude, speed, track, vertical rate) as known when this message came, None where too old.
+    A late reply cannot inherit a value measured later on the receiver clock.
+
+    Runs for every message, so the interval of beast_clock.measurement_interval is written out."""
+    epoch, _, ticks = ref
+    times = ac._field_times
+
+    def current(name, value):
+        if value is None or not math.isfinite(value):
+            return None
+        heard = times.get(name)
+        if heard is None:
+            age = now - ac._readsb_seen_ts if ac._readsb_seen_ts is not None else 0
+        elif (measured := heard[1]) is not None and measured[0] == epoch:
+            age = (ticks - measured[2]) / TICKS_PER_S
+        else:
+            age = now - heard[0]
+        return value if 0 <= age <= _VALUE_EXPIRY_S else None
+
     altitude = None
-    if _plot_field(ac, "on_ground", now, ref):
+    if ac.on_ground and current("on_ground", True):
         altitude = 0
-    elif ac.altitude is not None and _alt_baro_reliable(ac):
-        measured = ac._readsb_seen_ts if ac._altitude_cached_readsb else ac.last_alt_ts
-        if measured and 0 <= _measurement_interval(ref, ac._alt_ref, now - measured) <= _VALUE_EXPIRY_S:
+    elif ac.altitude is not None and ac.alt_reliable >= _ALT_RELIABLE_PUBLISH:
+        heard = ac._readsb_seen_ts if ac._altitude_cached_readsb else ac.last_alt_ts
+        if heard and 0 <= _measurement_interval(ref, ac._alt_ref, now - heard) <= _VALUE_EXPIRY_S:
             altitude = ac.altitude
-    rate = _plot_field(ac, "vertical_rate_fpm", now, ref)
+    rate = current("vertical_rate_fpm", ac.vertical_rate_fpm)
     if rate is None:
-        rate = _plot_field(ac, "geom_rate", now, ref)
-    return altitude, _plot_field(ac, "gs", now, ref), _plot_field(ac, "track", now, ref), rate
+        rate = current("geom_rate", ac.geom_rate)
+    return altitude, current("gs", ac.gs), current("track", ac.track), rate
 
 
 def _plot_geometry(range_nm, age, altitude, receiver_ft):
@@ -2237,6 +2255,7 @@ class AircraftState:
         self._wall_offset: float | None = None
         self._chart_wall_offset: float | None = None
         self._chart_last_mono: float | None = None
+        self._chart_last_wall: float | None = None
         self._chart_wall_revision = 0
         self._frozen_minute_rates: dict[int, tuple] = {}
         self._last_local_receipt_mono: float | None = None
@@ -2319,6 +2338,8 @@ class AircraftState:
         # Parallel to the timing ring. Snapshot values, never mutable Aircraft objects.
         self._plot_samples: deque[tuple] = deque(maxlen=self._timing_events.maxlen)
         self._plot_last_ticks: OrderedDict[str, int] = OrderedDict()
+        # A page left open over a restart comes back within seconds, so begin with the record on.
+        self._timing_wanted_until: float = time.monotonic() + _TIMING_KEEP_S
         self._timing_seq: int = 0
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
@@ -2470,7 +2491,10 @@ class AircraftState:
         received_mono = msg.get("received_mono")
         mono = received_mono if received_mono is not None else time.monotonic()
         received_wall = msg.get("received_wall")
-        if received_wall is not None and received_mono is not None and config.INGEST_MODE != "readsb":
+        beast = config.INGEST_MODE != "readsb"
+        # All messages of one read share its times: the first of them settles the chart.
+        if (beast and received_wall is not None and received_mono is not None
+                and (received_mono != self._chart_last_mono or received_wall != self._chart_last_wall)):
             self._align_chart_wall(received_wall, received_mono, now)
         connection = msg.get("connection_generation")
         if stream_name is None and connection is not None and connection != self._receiver_connection:
@@ -2481,7 +2505,7 @@ class AircraftState:
         # An MLAT feed can also forward genuine ADS-B. Only the marker
         # identifies a synthetic position, irrespective of the stream name.
         mlat = timestamp == _MLAT_TS_MARKER
-        if config.INGEST_MODE != "readsb" or mlat:
+        if beast or mlat:
             self._total += 1
             if mlat:
                 self._mlat_total += 1
@@ -2554,6 +2578,7 @@ class AircraftState:
         t_predecoded = time.perf_counter()
         with self._lock:
             t_locked = time.perf_counter()
+            self._roll_today()
             radar_event = self._apply_beast_message(raw, signal, timestamp, mlat_source, now, native_decoded, msg)
         t_done = time.perf_counter()
         msg_timings.append(t_done - t0)
@@ -2596,6 +2621,7 @@ class AircraftState:
         with self._lock:
             t_locked = time.perf_counter()
             t_apply_cpu0 = time.thread_time()
+            self._roll_today()
             for (raw, signal, timestamp), (msg, stream), result in zip(inputs, batch, decoded):
                 radar_event = self._apply_beast_message(raw, signal, timestamp, stream, now, result, msg,
                                                        radar_observation_times)
@@ -2652,6 +2678,16 @@ class AircraftState:
         })
         return radar_events
 
+    def _want_timing(self) -> None:
+        """A page reads the per-message record. Called with _lock held. After a pause it starts empty."""
+        now = time.monotonic()
+        if now >= self._timing_wanted_until:
+            self._timing_events.clear()
+            self._plot_samples.clear()
+            self._plot_last_ticks.clear()
+            self._iid_events.clear()
+        self._timing_wanted_until = now + _TIMING_KEEP_S
+
     # ── DF11 interrogator helpers ────────────────────────────────────────────
 
     @staticmethod
@@ -2668,6 +2704,7 @@ class AircraftState:
         the full timing deque on every tick.
         """
         with self._lock:
+            self._want_timing()
             if self._timing_events and since_seq > self._timing_events[-1][0]:
                 since_seq = 0
 
@@ -2686,6 +2723,7 @@ class AircraftState:
                                 motion: bool = False) -> tuple[int, int, int, int, list]:
         """Read clock, epoch, cursor, gap and event-time position ages atomically."""
         with self._lock:
+            self._want_timing()
             if (epoch is not None and epoch != self._timing_epoch) or since_seq > self._timing_seq:
                 since_seq = 0
             events = []
@@ -2724,6 +2762,7 @@ class AircraftState:
     def get_timing_window_events(self, window_us: int, since_seq: int = 0, epoch: int | None = None) -> tuple[int, int, int, list]:
         """Read the event window, Beast clock, epoch, and sequence atomically."""
         with self._lock:
+            self._want_timing()
             now_us = self.get_timing_now_us()
             cutoff_us = max(0, now_us - window_us)
             if epoch != self._timing_epoch or since_seq > self._timing_seq:
@@ -2740,6 +2779,7 @@ class AircraftState:
     def get_recent_timing_window(self, window_us: int) -> tuple[int, list[tuple[int, int, int, float | None, int, str, float | None, float | None, int | None]]]:
         """Return recent widened timing events without the sequence id."""
         with self._lock:
+            self._want_timing()
             now_us = self.get_timing_now_us()
             cutoff_us = max(0, now_us - window_us)
             recent = []
@@ -2758,6 +2798,7 @@ class AircraftState:
     def get_iid_timeline(self, window_s: float = 10.0) -> tuple[int, dict[int, dict]]:
         """Return current-epoch DF11 lanes in receiver-time order."""
         with self._lock:
+            self._want_timing()
             now_us = self.get_timing_now_us()
             cutoff_us = max(0, now_us - int(window_s * 1_000_000))
             timeline: dict[int, dict] = {}
@@ -3478,7 +3519,7 @@ class AircraftState:
         """Rebase only the live wall chart after a host-clock discontinuity."""
         if self._chart_last_mono is not None and mono < self._chart_last_mono:
             return  # a read queued before the step must not reverse detection
-        self._chart_last_mono = mono
+        self._chart_last_mono, self._chart_last_wall = mono, wall
         offset = wall - mono
         previous = self._chart_wall_offset
         if previous is None:
@@ -3595,26 +3636,15 @@ class AircraftState:
                 self._snapshot_history_cache = None
 
     def _tick(self, now: float, mlat: bool, observed: float) -> None:
-        self._roll_sec_if_needed(now)
+        if int(now) > self._cur_sec:
+            self._roll_sec_if_needed(now)
         sec = int(observed)
-        if config.INGEST_MODE != "readsb":
-            self._rate_end = max(self._rate_end, sec + 1)
+        if sec >= self._rate_end and config.INGEST_MODE != "readsb":
+            self._rate_end = sec + 1
         self._add_rate(sec, 1)
         if mlat:
             self._cur_sec_mlat_count += 1
             self._cur_min_mlat_count += 1
-
-    def _classify_timing_source(self, df: int) -> int:
-        """Return a compact source classification for high-frequency timing events."""
-        if df == 17:
-            return int(MsgSource.ADSB)
-        if df == 18:
-            return int(MsgSource.ADSR)
-        if df == 11:
-            return int(MsgSource.MODE_S_CHECKED)
-        if df in _AP_DFS:
-            return int(MsgSource.MODE_S)
-        return int(MsgSource.INVALID)
 
     def _timing_arrival_ref(
         self,
@@ -3664,7 +3694,7 @@ class AircraftState:
 
     def _record_timing_event(
         self,
-        timing_ref: tuple[int, int, int] | None,
+        timing_ref: tuple[int, int, int],
         df: int,
         raw_len: int,
         signal: int,
@@ -3674,10 +3704,8 @@ class AircraftState:
         iid: int | None,
         position_age_s: float | None = None,
         motion: tuple = (None, None, None, None),
-    ) -> float | None:
-        """Record a primary timing event and return its signal for radar delivery."""
-        if timing_ref is None:
-            return None
+    ) -> None:
+        """Keep one message for the Timing and Message plot pages."""
         ticks = timing_ref[2]
         signal_dbfs = raw_signal_to_dbfs(signal)
         self._timing_seq += 1
@@ -3687,7 +3715,7 @@ class AircraftState:
             df,
             raw_len,
             signal_dbfs,
-            self._classify_timing_source(df),
+            _TIMING_CLASS_OF_DF[df],
             icao,
             bearing_deg,
             range_nm,
@@ -3704,7 +3732,6 @@ class AircraftState:
             if len(self._plot_last_ticks) > _CONFIRMED_ICAO_MAX:
                 self._plot_last_ticks.popitem(last=False)
         self._plot_samples.append((position_age_s, *motion, interval, config.RECEIVER_ALT_FT))
-        return signal_dbfs
 
     def _decode(self, raw: bytes, signal: int, now: float, timestamp: int,
                 mlat: bool = False, mlat_source: Optional[str] = None,
@@ -3718,14 +3745,6 @@ class AircraftState:
         raw_len = len(raw)
         if raw_len < 7:          # Too short to contain an ICAO address
             return None
-        raw_hex: str | None = None
-
-        def _raw_hex() -> str:
-            nonlocal raw_hex
-            if raw_hex is None:
-                raw_hex = raw.hex().upper()
-            return raw_hex
-
         # ── Native C decode path ─────────────────────────────────────────────
         # decode_cffi.decode_message() handles CRC check, ICAO extraction, and
         # all field decoding in one call.  The C library applies DF-field
@@ -3747,27 +3766,26 @@ class AircraftState:
             # pyModeS extracts addresses even when parity is invalid.
             _nd = None
             try:
-                df = pms.df(_raw_hex())
+                df = pms.df(raw.hex().upper())
                 clean = True
                 iid = None
                 if raw_len == 14 and df != 17:
                     fixed = _try_fix_df17(raw)
                     if fixed is not None:
                         raw = fixed
-                        raw_hex = None
                         df = 17
                         clean = False
                 if df in (17, 18):
-                    if raw_len != 14 or pms.crc(_raw_hex()) != 0:
+                    if raw_len != 14 or pms.crc(raw.hex().upper()) != 0:
                         return self._reject_beast(raw, "invalid_parity", local)
                 elif df == 11:
                     # Interrogator parity occupies only the low seven bits.
-                    iid = pms.crc(_raw_hex())
+                    iid = pms.crc(raw.hex().upper())
                     if raw_len != 7 or iid & ~0x7F:
                         return self._reject_beast(raw, "invalid_parity", local)
                 elif df not in _AP_DFS:
                     return self._reject_beast(raw, "unsupported_df", local)
-                icao = pms.icao(_raw_hex())
+                icao = pms.icao(raw.hex().upper())
                 if not icao or icao == "000000":
                     return self._reject_beast(raw, "missing_address", local)
                 icao = icao.upper()
@@ -3793,19 +3811,12 @@ class AircraftState:
         if timing_ref is None and local and timestamp:
             timing_ref = self._timing_arrival_ref(timestamp, stream_name)
         crc_clean = df in (17, 18) and clean
-        source = MsgSource.INVALID
-        if df in (17, 18):
-            source = MsgSource.ADSR if df == 18 else MsgSource.ADSB
-        elif df == 11:
-            source = MsgSource.MODE_S_CHECKED
-        elif df in _AP_DFS:
-            source = MsgSource.MODE_S
         # MLAT-timestamp frame overrides source classification
-        if mlat:
-            source = MsgSource.MLAT
+        source = MsgSource.MLAT if mlat else _SOURCE_OF_DF[df]
 
         # --- Update or create aircraft record ---
-        if icao not in self._aircraft:
+        ac = self._aircraft.get(icao)
+        if ac is None:
             ac = Aircraft(icao=icao, first_seen=now, last_seen=now, _first_receipt_mono=received_mono,
                           sighting_count=self._sighting_counts.get(icao, 1))
 
@@ -3828,11 +3839,12 @@ class AircraftState:
 
             self._aircraft[icao] = ac
 
-        ac = self._aircraft[icao]
-        ac.last_seen = max(ac.last_seen, now)
+        if now > ac.last_seen:
+            ac.last_seen = now
         if received_mono is not None:
             seen = ac._last_receipt_mono
-            ac._last_receipt_mono = received_mono if seen is None else max(seen, received_mono)
+            if seen is None or received_mono > seen:
+                ac._last_receipt_mono = received_mono
             if ac._first_receipt_mono is None and config.INGEST_MODE == "hybrid":
                 # Switch the hybrid track to elapsed time when Beast first sees
                 # it, retaining known prior tracking duration where ordered.
@@ -3862,7 +3874,6 @@ class AircraftState:
                 ac.mlat_source = None
 
         # Track unique aircraft seen today.
-        self._roll_today()
         if icao not in self._today_icaos:
             self._today_icaos.add(icao)
             if ac.military:
@@ -3928,7 +3939,7 @@ class AircraftState:
                     if _nd is not None:
                         alt = _nd.get('baro_alt')
                     else:
-                        alt = pms.altcode(_raw_hex())
+                        alt = pms.altcode(raw.hex().upper())
                     if alt is not None:
                         _accept_altitude(ac, int(alt), MsgSource.MODE_S, False, now, timing_ref,
                                          radar_eligible=local)
@@ -3943,7 +3954,7 @@ class AircraftState:
                     if _nd is not None:
                         alt = _nd.get('baro_alt')
                     else:
-                        alt = pms.altcode(_raw_hex())
+                        alt = pms.altcode(raw.hex().upper())
                     if alt is not None:
                         _accept_altitude(ac, int(alt), MsgSource.MODE_S, False, now, timing_ref,
                                          radar_eligible=local)
@@ -3956,17 +3967,19 @@ class AircraftState:
             ac._radar_alt_observed_mono = observed_mono
 
         if not mlat and stream_name is None:
-            self._events.last_message_ts = max(now, self._events.last_message_ts or now)
+            newest = self._events.last_message_ts
+            if not newest or now > newest:
+                self._events.last_message_ts = now
             if df == 0 and raw_len == 7:
-                level = acas_decoder.decode_df0_sensitivity(_raw_hex())
+                level = acas_decoder.decode_df0_sensitivity(raw.hex().upper())
                 if level is not None and ac._observe_field("acas_sensitivity", now, timing_ref):
                     ac.acas_sensitivity = level
             elif df == 16 and raw_len == 14:
                 self._events.counters["df16"] += 1
-                self._apply_acas(ac, acas_decoder.decode_df16_mv(_raw_hex()), now, "DF16", timing_ref=timing_ref)
+                self._apply_acas(ac, acas_decoder.decode_df16_mv(raw.hex().upper()), now, "DF16", timing_ref=timing_ref)
             elif df in (20, 21) and raw_len == 14 and raw[4] == 0x30:
                 self._events.counters["bds30"] += 1
-                self._apply_acas(ac, acas_decoder.decode_bds30(_raw_hex()), now, "BDS 3,0", timing_ref=timing_ref)
+                self._apply_acas(ac, acas_decoder.decode_bds30(raw.hex().upper()), now, "BDS 3,0", timing_ref=timing_ref)
             elif df in (17, 18) and raw_len == 14 and crc_clean:
                 if raw[4] == 0xE2:
                     self._events.counters["tc28_ra"] += 1
@@ -3979,48 +3992,45 @@ class AircraftState:
                             self._events.squawk(ac, code, now, "TC28/1", EMERGENCY_STATES[raw[5] >> 5],
                                                 timing_ref=timing_ref)
             if df in (5, 21):
-                code = _nd.get("squawk") if _nd is not None else pms.idcode(_raw_hex())
+                code = _nd.get("squawk") if _nd is not None else pms.idcode(raw.hex().upper())
                 if code:
                     self._events.squawk(ac, code, now, f"DF{df}", timing_ref=timing_ref)
 
-        _pub_lat, _pub_lon, range_nm, bearing_deg = _published_position(ac)
-        _timing_arrival = timing_ref[1] if timing_ref is not None else None
+        timing_iid: int | None = None
+        arrival_us = timing_ref[1] if timing_ref is not None else None
+        # On the clock of the message itself: a batch is far shorter than the time this is kept.
+        wanted = (time.monotonic() if received_mono is None else received_mono) < self._timing_wanted_until
         if df == 11 and iid is not None:
-            timing_iid: int | None = int(iid)
-            self._iid_events.append((now, self._timing_epoch, _timing_arrival, timing_iid, icao))
+            timing_iid = int(iid)
+            if wanted:
+                self._iid_events.append((now, self._timing_epoch, arrival_us, timing_iid, icao))
             # An older DF11 must not replace the newest attribution candidate.
-            if timing_iid and _timing_arrival is not None:
+            if timing_iid and arrival_us is not None:
                 previous = self._last_iid_by_icao.get(icao)
-                if previous is None or _timing_arrival >= previous[1]:
-                    self._last_iid_by_icao[icao] = (timing_iid, _timing_arrival)
-        elif df in (4, 5) and icao:
-            _cached = self._last_iid_by_icao.get(icao)
-            if (
-                _cached is not None
-                and _timing_arrival is not None
-                and 0 <= _timing_arrival - _cached[1] < _DWELL_ATTRIBUTION_WINDOW_US
-            ):
-                timing_iid = _cached[0]
-            else:
-                timing_iid = None
-        else:
-            timing_iid = None
+                if previous is None or arrival_us >= previous[1]:
+                    self._last_iid_by_icao[icao] = (timing_iid, arrival_us)
         if timing_ref is None:
             return None
-        position_age_s = None
-        if _pub_lat is not None and ac.last_pos_ts > 0:
-            position_age_s = _measurement_interval(timing_ref, ac._position_ref, now - ac.last_pos_ts)
-            if position_age_s < 0:
-                position_age_s = bearing_deg = range_nm = None
-        signal_dbfs = self._record_timing_event(
-            timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
-            _plot_motion(ac, now, timing_ref),
-        )
+        if wanted:
+            if df in (4, 5):
+                cached = self._last_iid_by_icao.get(icao)
+                if cached is not None and 0 <= arrival_us - cached[1] < _DWELL_ATTRIBUTION_WINDOW_US:
+                    timing_iid = cached[0]
+            lat, _, range_nm, bearing_deg = _published_position(ac)
+            position_age_s = None
+            if lat is not None and ac.last_pos_ts > 0:
+                position_age_s = _measurement_interval(timing_ref, ac._position_ref, now - ac.last_pos_ts)
+                if position_age_s < 0:
+                    position_age_s = bearing_deg = range_nm = None
+            self._record_timing_event(
+                timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
+                _plot_motion(ac, now, timing_ref),
+            )
 
         if df in (4, 5, 20, 21) and (replies := self.individual_replies) is not None:
-            replies.append((timing_ref[2], int(icao, 16)))
-        if df == 11 and timing_iid not in (None, 0):
-            return (timing_ref[2], timing_iid, icao, signal_dbfs)
+            replies.append((timing_ref[2], addr if _nd is not None else int(icao, 16)))
+        if df == 11 and timing_iid:
+            return (timing_ref[2], timing_iid, icao, raw_signal_to_dbfs(signal))
         return None
 
     def _apply_acas(self, ac: "Aircraft", result: dict | None, now: float, source: str,

@@ -257,9 +257,10 @@ SNAPSHOT_MODE_OVERRIDE: str = os.getenv("SNAPSHOT_MODE_OVERRIDE", "").lower()
 # Decoder batch size: baseline number of messages drained from the queue per
 # lock acquisition. Under backlog the worker may adapt upward to the max below.
 # Higher values reduce queue/GIL overhead at the cost of longer per-batch
-# latency. Set to 1 to restore near single-message behaviour when adaptive
+# latency. The feed is read about 50 times a second, so 64 is one read in busy
+# airspace. Set to 1 to restore near single-message behaviour when adaptive
 # growth is also disabled.
-DECODE_BATCH_SIZE: int = _env("DECODE_BATCH_SIZE", 16, int)
+DECODE_BATCH_SIZE: int = _env("DECODE_BATCH_SIZE", 64, int)
 DECODE_BATCH_SIZE_MAX: int = _env("DECODE_BATCH_SIZE_MAX", 128, int)
 DECODE_BATCH_BACKLOG_THRESHOLD: int = _env("DECODE_BATCH_BACKLOG_THRESHOLD", 64, int)
 RADAR_IID_WS_REBUILD_INTERVAL_S: float = _env("RADAR_IID_WS_REBUILD_INTERVAL_S", 5.0, float)

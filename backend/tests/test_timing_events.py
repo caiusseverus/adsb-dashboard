@@ -5,7 +5,7 @@ import math
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from aircraft_state import Aircraft, AircraftState, _published_position
+from aircraft_state import _TIMING_CLASS_OF_DF, _TIMING_KEEP_S, Aircraft, AircraftState, _published_position
 from timing import build_timing_page_events, router, timing_events, timing_page_snapshot
 
 
@@ -27,7 +27,7 @@ def test_timing_events_store_inline_icao_without_aircraft_lookup():
     assert df == 17
     assert msg_len == 14
     assert math.isclose(signal_dbfs, -16.8)
-    assert source_class == int(state._classify_timing_source(17))
+    assert source_class == _TIMING_CLASS_OF_DF[17]
     assert icao == "ABC123"
     assert bearing_deg == 123.4
     assert range_nm == 44.5
@@ -42,7 +42,7 @@ def test_timing_events_store_none_when_bearing_is_unavailable():
 
     events = state.get_timing_events(0)
 
-    assert events == [(1, 0, 11, 7, -26.5, int(state._classify_timing_source(11)), "ABC123", None, None, 7)]
+    assert events == [(1, 0, 11, 7, -26.5, _TIMING_CLASS_OF_DF[11], "ABC123", None, None, 7)]
 
 
 def test_published_position_gates_bearing_before_timing_event_record():
@@ -267,3 +267,31 @@ def test_message_field_age_is_captured_at_decode_not_read_time(monkeypatch):
     ac.last_pos_ts = 123.0
     _, _, _, _, events = state.get_message_field_batch(0, None, 10)
     assert events[0][7:] == (182.0, 12.3, 0, 9.75)
+
+
+def test_messages_are_only_kept_while_a_page_reads_them():
+    state = AircraftState()
+    start = state._timing_wanted_until - _TIMING_KEEP_S
+    raw = bytes.fromhex("5D40621D4F94D7")
+
+    def hear(second):
+        message = {"raw": raw, "timestamp": 12_000_000 * (second + 1), "signal": 90,
+                   "received_mono": start + second, "received_wall": 1000 + second}
+        return state.process_messages_batch([(message, None)], integer_icao=True)
+
+    first = hear(1)
+    assert len(first) == len(state._timing_events) == len(state._plot_samples) == len(state._iid_events) == 1
+
+    # Nobody reads: the radars still get their reply, the record stands still.
+    later = hear(int(_TIMING_KEEP_S) + 1)
+    assert later[0][1:] == first[0][1:]
+    assert len(state._timing_events) == 1
+
+    # The first read clears what is old, without a time between messages that spans the pause.
+    state._timing_wanted_until = 0
+    assert state.get_timing_events(0) == []
+    state._timing_wanted_until = float("inf")
+    hear(int(_TIMING_KEEP_S) + 2)
+    assert len(state.get_timing_events(0)) == 1
+    assert state._plot_samples[-1][5] is None
+    assert state.get_iid_timeline(60)[1]

@@ -30,6 +30,11 @@ except Exception:  # pragma: no cover - native parser is optional at runtime
 log = logging.getLogger(__name__)
 
 _MSG_LEN = {0x31: 2, 0x32: 7, 0x33: 14}
+_READ_BYTES = 4096
+# The receiver sends a packet every few milliseconds, and each read wakes every thread down the line.
+# This pause lets a few packets come together, which about halves the load. The time of a message is
+# not affected: it comes from the receiver's own clock.
+_GATHER_S = 0.02
 
 # Cumulative count of non-0x1A bytes discarded while re-synchronising the frame
 # stream (readsb: stats_current.remote_malformed_beast).  Exposed via /api/debug/perf.
@@ -108,7 +113,7 @@ class BeastClient:
                 reconnect_discarded_bytes += self._native_parser.reset()
             while self._running:
                 # wait_for raises TimeoutError, which is caught in run()
-                chunk = await asyncio.wait_for(reader.read(4096), timeout=30)
+                chunk = await asyncio.wait_for(reader.read(_READ_BYTES), timeout=30)
                 if not chunk:
                     raise ConnectionError("Remote closed the connection")
                 # A split frame is received when its last byte arrives. All
@@ -148,6 +153,8 @@ class BeastClient:
                     "parse_offcpu_ms": round(max(0.0, parse_wall_s - parse_cpu_s) * 1000, 2),
                     "parser_mode": parser_mode,
                 })
+                if len(chunk) < _READ_BYTES:  # a full read: there may be more waiting
+                    await asyncio.sleep(_GATHER_S)
         finally:
             self.connected = False
             writer.close()

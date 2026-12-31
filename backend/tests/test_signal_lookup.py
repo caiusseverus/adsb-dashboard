@@ -35,20 +35,12 @@ def test_window_parity_including_startup_empty_and_zero():
         assert average_raw_signals_to_dbfs(iter(window)) == expected
 
 
-def test_df11_uses_one_conversion_for_timing_and_radar(monkeypatch):
+def test_df11_level_is_the_same_for_timing_and_radar(monkeypatch):
     monkeypatch.setattr(state.config, "INGEST_MODE", "beast")
     receiver = state.AircraftState()
-    calls = []
-
-    def convert(raw):
-        calls.append(raw)
-        return raw_signal_to_dbfs(raw)
-
-    monkeypatch.setattr(state, "raw_signal_to_dbfs", convert)
     frames = [(dict(raw=bytes.fromhex("5D40621D4F94D7"), timestamp=120+i, signal=i), None)
               for i in range(256)]
     replies = receiver.process_messages_batch(frames)
-    assert calls == list(range(256))
     expected = [raw_signal_to_dbfs(i) for i in range(256)]
     assert [r[3] for r in replies] == [e[4] for e in receiver.get_timing_events(0)] == expected
 

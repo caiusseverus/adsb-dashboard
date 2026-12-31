@@ -269,3 +269,32 @@ def test_a_failing_connection_is_logged_once_for_each_reason(monkeypatch, caplog
     lines = _log_of(monkeypatch, caplog, [*refused, OSError("no route"), ConnectionRefusedError("refused"), 1])
     assert [line.split("): ")[-1].split(" –")[0] for line in lines[:2]] == ["refused", "no route"]
     assert lines[2:] == ["Beast stream is back: feed-a, after 31 s without data"]
+
+
+def test_small_packets_are_read_together_and_none_is_lost():
+    import asyncio
+
+    packets = 40
+    batches = []
+
+    async def play():
+        async def send(_, writer):
+            for i in range(packets):
+                writer.write(b"\x1a2" + (12_000 * (i + 1)).to_bytes(6, "big").replace(b"\x1a", b"\x1a\x1a")
+                             + b"\x20" + bytes.fromhex("5D40621D4F94D7"))
+                await writer.drain()
+                await asyncio.sleep(0.002)
+            await asyncio.sleep(0.1)
+            writer.close()
+
+        async with await asyncio.start_server(send, "127.0.0.1", 0) as server:
+            client = BeastClient("127.0.0.1", server.sockets[0].getsockname()[1], on_batch=batches.append)
+            client._running = True
+            try:
+                await client._connect_and_read()
+            except ConnectionError:
+                pass
+
+    asyncio.run(play())
+    assert [frame["timestamp"] for batch in batches for frame in batch] == [12_000 * (i + 1) for i in range(packets)]
+    assert len(batches) <= packets / 2

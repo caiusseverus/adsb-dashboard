@@ -14,6 +14,7 @@ The shared library is expected at:
 import os
 import logging
 import math
+import struct
 from pathlib import Path
 from cffi import FFI
 
@@ -248,81 +249,84 @@ def has_beast_parser() -> bool:
 
 # ── Public API ─────────────────────────────────────────────────────────────
 
-def _decode_result_to_dict(r, velocity=None, details=None) -> dict:
+# Every message passes through these two, so each is read or written in one go: field by field
+# through cffi took longer than the decoding. "@" aligns as the C compiler does.
+_FRAME = struct.Struct("@BQBB14s0Q")
+_RESULT = struct.Struct("@iIii?16s?ii?I??iII?fi?I?I?d?i?I?I?f?I?7s?I?ii0d")
+
+
+def _decode_result_to_dict(fields: tuple, velocity=None, details=None) -> dict:
+    """What the library found in one message. `fields` is an unpacked decode_result_t."""
+    (df, addr, correctedbits, addrtype, callsign_valid, callsign, baro_alt_valid, baro_alt, airground,
+     squawk_valid, squawk, cpr_valid, cpr_odd, cpr_type, cpr_lat, cpr_lon,
+     heading_valid, heading, heading_type, ias_valid, ias, tas_valid, tas, mach_valid, mach,
+     baro_rate_valid, baro_rate, nav_mcp_valid, nav_mcp, nav_fms_valid, nav_fms, nav_heading_valid, nav_heading,
+     nav_modes_valid, nav_modes, acas_ra_valid, acas_ra, category_valid, category,
+     emergency_valid, emergency, iid) = fields
     out: dict = {
-        "df":           r.df,
-        "addr":         r.addr,
-        "correctedbits": r.correctedbits,
-        "addrtype":     r.addrtype,
-        "airground":    r.airground,
+        "df":           df,
+        "addr":         addr,
+        "correctedbits": correctedbits,
+        "addrtype":     addrtype,
+        "airground":    airground,
+        "iid":          iid,  # DF11 interrogator identifier, 0 for all other DFs
     }
-
-    if r.callsign_valid:
-        out["callsign"] = _ffi.string(r.callsign).decode("ascii", errors="replace").strip()
-
-    if r.baro_alt_valid:
-        out["baro_alt"] = r.baro_alt
-
-    if r.squawk_valid:
+    if baro_alt_valid:
+        out["baro_alt"] = baro_alt
+    if squawk_valid:
         # squawk is stored as hex-encoded integer e.g. 0x7700 → "7700"
-        out["squawk"] = f"{r.squawk:04X}"
+        out["squawk"] = f"{squawk:04X}"
+    if df < 16:
+        return out  # 56 bits have no room for the rest
 
-    if r.cpr_valid:
-        out["cpr_odd"]  = bool(r.cpr_odd)
-        out["cpr_type"] = r.cpr_type
-        out["cpr_lat"]  = r.cpr_lat
-        out["cpr_lon"]  = r.cpr_lon
+    if callsign_valid:
+        out["callsign"] = callsign.partition(b"\0")[0].decode("ascii", errors="replace").strip()
+
+    if cpr_valid:
+        out["cpr_odd"]  = cpr_odd
+        out["cpr_type"] = cpr_type
+        out["cpr_lat"]  = cpr_lat
+        out["cpr_lon"]  = cpr_lon
 
     # An absent marker identifies older libraries without the velocity API.
-    if velocity is not None and r.df in (17, 18):
-        out["tc19"] = bool(velocity.tc19)
-        if velocity.tc19:
+    if velocity is not None and df in (17, 18):
+        tc19 = out["tc19"] = velocity.tc19
+        if tc19:
             out["nac_v"] = velocity.nac_v
             if velocity.gs_valid:
-                out["gs"] = float(velocity.gs)
+                out["gs"] = velocity.gs
                 # A library from before BDS 5,0 had one leaves this in the reused slot for the next message.
                 velocity.gs_valid = False
             if velocity.geom_rate_valid:
                 out["geom_rate"] = velocity.geom_rate
     elif velocity is not None and velocity.gs_valid:  # BDS 5,0
-        out["gs"] = float(velocity.gs)
+        out["gs"] = velocity.gs
 
-    if r.heading_valid:
-        out["heading"]      = float(r.heading)
-        out["heading_type"] = r.heading_type
-
-    if r.ias_valid:
-        out["ias"] = r.ias
-
-    if r.tas_valid:
-        out["tas"] = r.tas
-
-    if r.mach_valid:
-        out["mach"] = float(r.mach)
-
-    if r.baro_rate_valid:
-        out["baro_rate"] = r.baro_rate
-
-    if r.nav_altitude_mcp_valid:
-        out["nav_altitude_mcp"] = r.nav_altitude_mcp
-
-    if r.nav_altitude_fms_valid:
-        out["nav_altitude_fms"] = r.nav_altitude_fms
-
-    if r.nav_heading_valid:
-        out["nav_heading"] = float(r.nav_heading)
-
-    if r.nav_modes_valid:
-        out["nav_modes"] = r.nav_modes
-
-    if r.acas_ra_valid:
-        out["acas_ra"] = bytes(_ffi.buffer(r.MV, 7))
-
-    if r.category_valid:
-        out["category"] = r.category
-
-    if r.emergency_valid:
-        out["emergency"] = r.emergency
+    if heading_valid:
+        out["heading"]      = heading
+        out["heading_type"] = heading_type
+    if ias_valid:
+        out["ias"] = ias
+    if tas_valid:
+        out["tas"] = tas
+    if mach_valid:
+        out["mach"] = mach
+    if baro_rate_valid:
+        out["baro_rate"] = baro_rate
+    if nav_mcp_valid:
+        out["nav_altitude_mcp"] = nav_mcp
+    if nav_fms_valid:
+        out["nav_altitude_fms"] = nav_fms
+    if nav_heading_valid:
+        out["nav_heading"] = nav_heading
+    if nav_modes_valid:
+        out["nav_modes"] = nav_modes
+    if acas_ra_valid:
+        out["acas_ra"] = acas_ra
+    if category_valid:
+        out["category"] = category
+    if emergency_valid:
+        out["emergency"] = emergency
 
     if details is not None and (present := details.present):
         # DETAIL_ bits of decode_api.h
@@ -339,10 +343,6 @@ def _decode_result_to_dict(r, velocity=None, details=None) -> dict:
             out["adsb_version"] = details.version
         if present & 32:
             out["geom_delta"] = details.geom_delta
-
-    # DF11 interrogator identifier (0 for all other DFs)
-    out["iid"] = int(r.iid)
-
     return out
 
 
@@ -396,7 +396,7 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     if rc != 0:
         return _REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None
 
-    decoded = _decode_result_to_dict(result, velocity, details)
+    decoded = _decode_result_to_dict(_RESULT.unpack(_ffi.buffer(result)), velocity, details)
     if word is not None and decoded["df"] in (20, 21):
         decoded["commb"] = word[0]
     return decoded
@@ -441,22 +441,14 @@ class DecodeBatcher:
             ]
 
         self._ensure_capacity(len(messages))
-        for i, (raw, signal, timestamp) in enumerate(messages):
-            msg_len = len(raw)
-            if msg_len not in (7, 14):
-                frame = self._frames[i]
-                frame.msg_type = 0
-                frame.timestamp = int(timestamp) & 0xFFFFFFFFFFFF
-                frame.signal = int(signal) & 0xFF
-                frame.msg_len = msg_len if 0 <= msg_len <= 255 else 0
-                self._statuses[i] = -1
-                continue
-            frame = self._frames[i]
-            frame.msg_type = 0x33 if msg_len == 14 else 0x32
-            frame.timestamp = int(timestamp) & 0xFFFFFFFFFFFF
-            frame.signal = int(signal) & 0xFF
-            frame.msg_len = msg_len
-            _ffi.memmove(frame.payload, raw, msg_len)
+        pack = _FRAME.pack
+        # A message of another length keeps its place, with a type the library rejects.
+        frames = b"".join([
+            pack(0x33 if (n := len(raw)) == 14 else 0x32 if n == 7 else 0, timestamp & 0xFFFFFFFFFFFF,
+                 signal & 0xFF, n if n <= 255 else 0, raw)
+            for raw, signal, timestamp in messages
+        ])
+        _ffi.memmove(self._frames, frames, len(frames))
 
         lib = _get_lib()
         args = (self._frames, len(messages), self._results, self._statuses)
@@ -471,17 +463,17 @@ class DecodeBatcher:
             lib.decode_messages_batch(*args)
 
         out: list[dict | str | None] = []
-        for i in range(len(messages)):
-            rc = self._statuses[i]
+        velocities, all_details = self._velocities, self._details
+        results = _RESULT.iter_unpack(_ffi.buffer(self._results, len(messages) * _RESULT.size))
+        for i, (rc, fields) in enumerate(zip(_ffi.unpack(self._statuses, len(messages)), results)):
             if rc != 0:
                 out.append(_REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None)
+            elif (df := fields[0]) < 17:  # only ADS-B and Comm-B have more; most messages are neither
+                out.append(_decode_result_to_dict(fields))
             else:
-                velocity = self._velocities[i] if self._has_velocity else None
-                result = self._results[i]
-                # Only ADS-B and Comm-B have details; most messages are neither.
-                details = self._details[i] if self._has_details and result.df >= 17 else None
-                decoded = _decode_result_to_dict(result, velocity, details)
-                if commb is not None and decoded["df"] in (20, 21):
+                decoded = _decode_result_to_dict(fields, velocities[i] if velocities is not None else None,
+                                                 all_details[i] if all_details is not None else None)
+                if commb is not None and df in (20, 21):
                     decoded["commb"] = commb[i]
                 out.append(decoded)
         return out
@@ -581,17 +573,13 @@ class BeastParser:
                 count = lib.beast_parse_chunk(*args)
             offset += size
             malformed += self._malformed[0]
-            for i in range(count):
-                frame = self._frames[i]
-                if mode_s_only and frame.msg_type == 0x31:  # older native libraries
+            for kind, timestamp, signal, length, payload in _FRAME.iter_unpack(
+                    _ffi.buffer(self._frames, count * _FRAME.size)):
+                if mode_s_only and kind == 0x31:  # older native libraries
                     skipped += 1
                     continue
-                out.append({
-                    "raw": bytes(_ffi.buffer(frame.payload, frame.msg_len)),
-                    "timestamp": frame.timestamp,
-                    "signal": frame.signal,
-                    "type": frame.msg_type,
-                })
+                out.append({"raw": payload if length == 14 else payload[:length],
+                            "timestamp": timestamp, "signal": signal, "type": kind})
             # A full output array can leave complete frames behind. Drain them
             # before appending more bytes, even when this was the last read.
             if count == self._max_frames and self._parser.len:
