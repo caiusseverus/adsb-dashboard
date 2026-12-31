@@ -243,20 +243,21 @@ async def reference(response: Response):
 
 def _direction_bins(db, start, end, band):
     """5 nm histograms by 24-hour period from start and bearing, excluding network positions."""
-    with db._connect() as conn:
-        rows = conn.execute("""
-            SELECT (ts - ?) / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
-                   CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
-            FROM coverage_samples
-            WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
-              AND bearing_deg >= 0 AND bearing_deg < 360
-              AND (? = 'all' OR (? = 'low' AND altitude < 10000)
-                   OR (? = 'high' AND altitude >= 25000))
-            GROUP BY day, sector, bucket ORDER BY day, sector, bucket
-        """, (start, start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
     bins = defaultdict(list)
-    for day, sector, bucket, n in rows:
-        bins[day, sector].append((bucket * 5 + 2.5, n))
+    with db._connect() as conn:
+        # SQLite sorts what it groups in memory: a day at a time takes 7 MB, a month at once 200.
+        for day in range(start, end, _DAY):
+            for sector, bucket, n in conn.execute("""
+                SELECT CAST(bearing_deg / 10 AS INTEGER) AS sector,
+                       CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
+                FROM coverage_samples
+                WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
+                  AND bearing_deg >= 0 AND bearing_deg < 360
+                  AND (? = 'all' OR (? = 'low' AND altitude < 10000)
+                       OR (? = 'high' AND altitude >= 25000))
+                GROUP BY sector, bucket ORDER BY sector, bucket
+            """, (day, min(day + _DAY, end), config.MAX_RANGE_NM, band, band, band)):
+                bins[day, sector].append((bucket * 5 + 2.5, n))
     result = defaultdict(list)
     for (_, sector), hist in bins.items():
         total = sum(n for _, n in hist)

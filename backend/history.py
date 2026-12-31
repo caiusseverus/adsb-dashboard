@@ -224,18 +224,18 @@ async def receiver_position_decode_rate(response: Response, days: int = Query(30
 
 
 @router.get("/alt_heatmap")
-async def alt_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await page_queries.run(stats_db.query_alt_heatmap, hours)
+async def alt_heatmap(hours: int = Query(24, ge=1, le=168)) -> Response:
+    return await page_queries.answer(stats_db.query_alt_heatmap, hours)
 
 
 @router.get("/range_heatmap")
-async def range_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await page_queries.run(stats_db.query_range_heatmap, hours)
+async def range_heatmap(hours: int = Query(24, ge=1, le=168)) -> Response:
+    return await page_queries.answer(stats_db.query_range_heatmap, hours)
 
 
 @router.get("/signal_heatmap")
-async def signal_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await page_queries.run(stats_db.query_signal_heatmap, hours)
+async def signal_heatmap(hours: int = Query(24, ge=1, le=168)) -> Response:
+    return await page_queries.answer(stats_db.query_signal_heatmap, hours)
 
 
 @router.get("/skyview")

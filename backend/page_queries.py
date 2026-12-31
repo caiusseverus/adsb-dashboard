@@ -9,6 +9,9 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
+import orjson
+from fastapi import Response
+
 from memory_cleanup import malloc_trim as _malloc_trim
 
 # These reads mostly wait for the same interpreter lock, so more at once is slower: 24 heavy
@@ -50,3 +53,13 @@ async def run(fn, *args, **kwargs):
         future.add_done_callback(lambda _: _done(loop, key))
     # One caller giving up must not cancel the read for the others.
     return await asyncio.shield(future)
+
+
+def _encoded(fn, *args, **kwargs) -> bytes:
+    return orjson.dumps(fn(*args, **kwargs))
+
+
+async def answer(fn, *args, **kwargs) -> Response:
+    """``run`` for a large answer: also encoded in that thread. FastAPI would copy and
+    encode it on the event loop, while live updates wait."""
+    return Response(await run(_encoded, fn, *args, **kwargs), media_type="application/json")

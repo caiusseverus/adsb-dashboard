@@ -7,6 +7,7 @@ GET /api/coverage/coastline           — coastlines + borders projected to bear
 """
 
 import functools
+import itertools
 import json
 from pathlib import Path
 
@@ -152,12 +153,17 @@ async def coverage_range_trend(response: Response, days: int = Query(default=90,
 async def coverage_flow(
     days:     int   = Query(default=7,    ge=1,   le=30),
     grid_deg: float = Query(default=0.05, ge=0.01, le=0.5),
-) -> dict:
+) -> Response:
     """Grid-binned traffic density map.
     Reconstructs lat/lon from bearing_deg + range_nm + receiver coords.
     Returns {cells: [[lat, lon, count], ...], max_count, grid_deg,
              receiver_lat, receiver_lon}"""
-    return await page_queries.run(stats_db.query_coverage_flow, days, grid_deg)
+    return await page_queries.answer(stats_db.query_coverage_flow, days, grid_deg)
+
+
+def _points_body(*args, **kwargs) -> bytes:
+    return _in_parts({**stats_db.query_coverage_points(*args, **kwargs),
+                      "receiver_alt_ft": config.RECEIVER_ALT_FT}, "points", 1000)
 
 
 @router.get("/points")
@@ -180,7 +186,7 @@ async def coverage_points(
     offset_days:          int        = Query(default=0, ge=0, le=365),
     anchor_ts:            int | None = Query(default=None, ge=0, le=253402300799),
     sectors:              bool       = Query(default=False),
-) -> dict:
+) -> Response:
     """Bounded positions and total matches in (anchor - offset - days, anchor - offset].
 
     Altitude bounds are in feet and range bounds are in nautical miles.
@@ -194,8 +200,8 @@ async def coverage_points(
     if min_range is not None and max_range is not None and min_range > max_range:
         raise HTTPException(status_code=422, detail="Minimum range exceeds maximum")
     tc_list = [c.strip() for c in type_codes.split(",") if c.strip()] if type_codes else None
-    result = await page_queries.run(
-        stats_db.query_coverage_points, days, max_points,
+    body = await page_queries.run(
+        _points_body, days, max_points,
         True if military else None,
         operator or None,
         tc_list or None,
@@ -207,8 +213,7 @@ async def coverage_points(
         bearing_from=bearing_from, bearing_to=bearing_to,
         offset_days=offset_days, anchor_ts=anchor_ts, sectors=sectors,
     )
-    result["receiver_alt_ft"] = config.RECEIVER_ALT_FT
-    return result
+    return Response(body, media_type="application/json")
 
 
 @router.get("/coastline")
@@ -236,10 +241,23 @@ async def coverage_airports(
     return Response(body, media_type="application/json")
 
 
+def _in_parts(answer: dict, name: str, size: int) -> bytes:
+    """The answer encoded, with its long list ``name``, an iterator, taken ``size`` items at a time.
+
+    All of it at once takes 40 MB as Python objects, and leaves memory in small pieces that
+    cannot be given back."""
+    items, parts = iter(answer.pop(name)), []
+    while part := list(itertools.islice(items, size)):
+        parts.append(orjson.dumps(part)[1:-1])
+    return b'%b,"%b":[%b]}' % (orjson.dumps(answer)[:-1], name.encode(), b",".join(parts))
+
+
+def _tracks_body(answer: dict) -> bytes:
+    return _in_parts({**answer, "max_range_nm": config.MAX_RANGE_NM}, "tracks", 1)
+
+
 def _hires_body(start_ts: int, end_ts: int) -> bytes:
-    result = hires_buffer.query_tracks(start_ts, end_ts)
-    result["max_range_nm"] = config.MAX_RANGE_NM
-    return orjson.dumps(result)
+    return _tracks_body(hires_buffer.query_tracks(start_ts, end_ts))
 
 
 @router.get("/timelapse_hires")
@@ -258,9 +276,7 @@ async def coverage_timelapse_hires(
 
 
 def _timelapse_body(start_ts: int, end_ts: int) -> bytes:
-    result = stats_db.query_timelapse_tracks(start_ts, end_ts)
-    result["max_range_nm"] = config.MAX_RANGE_NM
-    return orjson.dumps(result)
+    return _tracks_body(stats_db.query_timelapse_tracks(start_ts, end_ts))
 
 
 @router.get("/timelapse")

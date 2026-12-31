@@ -2,6 +2,7 @@
 import asyncio
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,3 +107,12 @@ def test_memory_is_given_back_once_the_pages_are_quiet(monkeypatch):
         await asyncio.sleep(.05)
     asyncio.run(page())
     assert trimmed.wait(2)
+
+
+def test_a_large_answer_is_encoded_in_the_reading_thread(monkeypatch):
+    encode, threads = page_queries.orjson.dumps, []
+    monkeypatch.setattr(page_queries, "orjson", SimpleNamespace(
+        dumps=lambda answer: threads.append(threading.current_thread()) or encode(answer)))
+    response = asyncio.run(page_queries.answer(lambda days, height: {"asked": [days, height]}, 7, height=None))
+    assert response.body == b'{"asked":[7,null]}' and response.media_type == "application/json"
+    assert threads[0].name.startswith("page-query")

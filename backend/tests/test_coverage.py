@@ -20,6 +20,15 @@ def database(tmp_path, monkeypatch):
     return StatsDB()
 
 
+def whole(answer, name='tracks'):
+    """The answer with the part that comes as an iterator read."""
+    return {**answer, name: list(answer[name])}
+
+
+def points_of(database, **asked):
+    return whole(database.query_coverage_points(**asked), 'points')
+
+
 def test_budget_applies_after_filtering(database):
     with database._connect() as conn:
         conn.execute("""
@@ -31,7 +40,7 @@ def test_budget_applies_after_filtering(database):
         for ts in range(100, 200)
         for icao in ('AB0001', 'AB0002')
     ])
-    result = database.query_coverage_points(
+    result = points_of(database, 
         max_points=7, military=True, operator='Fleet', type_codes=['A320'],
         icao='ab0001', direct=True, min_alt=1200, max_alt=1600,
         min_range=13, max_range=15, anchor_ts=200,
@@ -41,7 +50,7 @@ def test_budget_applies_after_filtering(database):
     assert all(13 <= p[1] <= 15 and p[8] == 0 for p in result['points'])
     assert result['operators'] == ['Fleet']
     assert result['type_codes'] == ['A320']
-    unfiltered = database.query_coverage_points(max_points=20, anchor_ts=200)
+    unfiltered = points_of(database, max_points=20, anchor_ts=200)
     assert (unfiltered['total'], unfiltered['count']) == (200, 20)
 
 
@@ -51,12 +60,12 @@ def test_adjacent_windows_and_replay_source(database):
         (end - age, 'AB0001', 120, 10, 3000, None, mlat)
         for age, mlat in [(172800, 0), (86400, 1), (1, 0), (0, 1)]
     ])
-    current = database.query_coverage_points(days=1, anchor_ts=end)
-    previous = database.query_coverage_points(days=1, offset_days=1, anchor_ts=current['anchor_ts'])
+    current = points_of(database, days=1, anchor_ts=end)
+    previous = points_of(database, days=1, offset_days=1, anchor_ts=current['anchor_ts'])
     assert current['total'] == 2
     assert previous['total'] == 1
     assert previous['points'][0][8] == 1
-    assert database.query_coverage_points(days=1, anchor_ts=end, mlat=True)['total'] == 1
+    assert points_of(database, days=1, anchor_ts=end, mlat=True)['total'] == 1
     track, = database.query_timelapse_tracks(end - 60, end)['tracks']
     assert [p[4] for p in track['points']] == [0, 1]
 
@@ -80,10 +89,10 @@ def sample(ts, icao='ABC001', mlat=False):
 
 def test_replay_source_is_stable_when_track_changes(buffer):
     buffer.record([sample(960), sample(970)])
-    before = buffer.query_tracks(950, 975)
+    before = whole(buffer.query_tracks(950, 975))
     buffer.record([sample(980, mlat=True)])
-    assert buffer.query_tracks(950, 975) == before
-    result = buffer.query_tracks(950, 1000)
+    assert whole(buffer.query_tracks(950, 975)) == before
+    result = whole(buffer.query_tracks(950, 1000))
     assert result['interval_s'] == 10
     assert [p[4] for p in result['tracks'][0]['points']] == [0, 0, 1]
 
@@ -111,7 +120,7 @@ def test_replay_answer_is_made_off_the_event_loop(buffer, monkeypatch):
     answer = asyncio.run(coverage.coverage_timelapse_hires(700, 1000))
     body = json.loads(answer.body)
     assert body.pop('max_range_nm') == coverage.config.MAX_RANGE_NM
-    assert body == read(700, 1000) and asked[0] is not threading.main_thread()
+    assert body == whole(read(700, 1000)) and asked[0] is not threading.main_thread()
 
 
 def test_inactive_aircraft_expire_even_without_cap_or_traffic(buffer):
@@ -132,7 +141,7 @@ def test_sampling_does_not_always_pick_same_aircraft_in_repeated_batches(databas
         for icao, bearing in [('A', 90), ('B', 180)]
     ])
     for budget in (10, 33, 100, 199):
-        result = database.query_coverage_points(max_points=budget, anchor_ts=1100)
+        result = points_of(database, max_points=budget, anchor_ts=1100)
         assert result['count'] == budget
         assert {p[0] for p in result['points']} == {90, 180}
 
@@ -150,8 +159,8 @@ def test_bearing_filters(database, lower, upper, expected):
         for bearing in (0, 10, 90, 350)
     ])
     params = dict(bearing_from=lower, bearing_to=upper, anchor_ts=1500)
-    assert {p[0] for p in database.query_coverage_points(**params)['points']} == expected
-    bounded = database.query_coverage_points(max_points=1, **params)
+    assert {p[0] for p in points_of(database, **params)['points']} == expected
+    bounded = points_of(database, max_points=1, **params)
     assert bounded['total'] == len(expected)
     assert bounded['count'] == 1
     assert bounded['points'][0][0] in expected
@@ -193,15 +202,15 @@ def test_sector_extremes_cover_every_match_not_only_the_sample(database):
     database.write_coverage_tuples([
         (1000 + i, 'A', 93, 10, 2000, None, 0) for i in range(100)
     ] + [(1200, 'B', 95, 180, 35000, None, 0), (1201, 'B', 359.9, 50, 5000, None, 1)])
-    result = database.query_coverage_points(max_points=5, anchor_ts=1300, sectors=True)
+    result = points_of(database, max_points=5, anchor_ts=1300, sectors=True)
     assert result['total'] == 102 and result['count'] == 5
     assert sorted(result['sectors']) == [[9, 0, 0, 100, 10], [9, 0, 2, 1, 180], [35, 1, 1, 1, 50]]
-    assert database.query_coverage_points(anchor_ts=1300)['sectors'] is None
+    assert points_of(database, anchor_ts=1300)['sectors'] is None
 
 
 def test_points_name_their_aircraft(database):
     database.write_coverage_tuples([(1000, 'A', 1, 10, 3000, None, 0), (1001, 'B', 2, 10, 3000, None, 0)])
-    result = database.query_coverage_points(anchor_ts=1300)
+    result = points_of(database, anchor_ts=1300)
     assert {p[0]: result['aircraft'][p[9]] for p in result['points']} == {1: 'A', 2: 'B'}
 
 
@@ -214,3 +223,21 @@ def test_tracks_carry_the_callsign_of_each_visit(database):
         ])
     track, = database.query_timelapse_tracks(99_900, 106_000)['tracks']
     assert track['callsigns'] == [[-900, 'ONE1'], [4100, 'TWO2']]
+
+
+def test_points_are_encoded_in_parts_without_a_seam(database, monkeypatch):
+    import coverage
+    with database._connect() as conn:
+        conn.executemany("INSERT INTO aircraft_registry (icao, first_seen, last_seen, military, interesting, operator, type_code) "
+                         "VALUES (?, 1, 1, ?, ?, ?, ?)", [('A', 1, 0, 'Few', 'A320'), ('B', 0, 1, 'Many', 'H60')])
+    database.write_coverage_tuples([(1000 + i, 'ABBC'[i % 4], i / 10, 10.04, 3000 + i, None, i % 2) for i in range(2500)])
+    monkeypatch.setattr(coverage, 'stats_db', database)
+    data = json.loads(coverage._points_body(1, 10_000, anchor_ts=4000))
+    assert (data['count'], data['total'], data['receiver_alt_ft']) == (2500, 2500, coverage.config.RECEIVER_ALT_FT)
+    assert [p[2] for p in data['points']] == list(range(3000, 5500))
+    assert (data['operators'], data['type_codes'], data['aircraft']) == (['Many', 'Few'], ['H60', 'A320'], ['A', 'B', 'C'])
+    group = database._get_type_group_idx
+    assert data['points'][1000:1004] == [
+        [100.0, 10.0, 4000, 1, 0, 1, group('A320', None), 1, 0, 0], [100.1, 10.0, 4001, 0, 1, 0, group('H60', None), 0, 1, 1],
+        [100.2, 10.0, 4002, 0, 1, 0, group('H60', None), 0, 0, 1], [100.3, 10.0, 4003, 0, 0, 10, group(None, None), 10, 1, 2]]
+    assert json.loads(coverage._points_body(1, 10_000, anchor_ts=10))['points'] == []

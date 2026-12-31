@@ -203,6 +203,7 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
         {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx, operator,
                                       points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
     Only tracks with >= 2 points in the window are included.
+    tracks is an iterator, as there: as Python objects all points take ten times the finished answer.
     """
     with _lock:
         # Copied under the lock, so that it is released quickly
@@ -210,7 +211,11 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
         meta_snap = dict(_meta)
         interval_s = HIRES_INTERVAL_S
 
-    tracks = []
+    return {"start_ts": start_ts, "end_ts": end_ts, "interval_s": interval_s,
+            "tracks": _shown_tracks(snapshot, meta_snap, start_ts, end_ts)}
+
+
+def _shown_tracks(snapshot: dict[str, bytes], meta_snap: dict, start_ts: int, end_ts: int):
     for icao, packed in snapshot.items():
         ts, place, height = np.frombuffer(packed, "u4").reshape(-1, WORDS).T.astype("i8")
         shown = (ts >= start_ts) & (ts <= end_ts) & (height > 1)
@@ -222,7 +227,7 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
             continue
         m = meta_snap.get(icao, {})
         tg_idx = StatsDB._get_type_group_idx(m.get("type_code"), m.get("type_category"))
-        tracks.append({
+        yield {
             "icao":        icao,
             "military":    m.get("military",    False),
             "interesting": m.get("interesting", False),
@@ -231,6 +236,4 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
             "operator":    m.get("operator"),
             "mlat":        bool(window[0][4]),
             "points":      window,
-        })
-
-    return {"start_ts": start_ts, "end_ts": end_ts, "interval_s": interval_s, "tracks": tracks}
+        }

@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from array import array
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta, timezone
@@ -306,8 +307,8 @@ def _bucket_picks(total: int, picks: int) -> Iterator[int]:
         yield lo + ((bucket * 2654435761) >> 16) % (hi - lo)
 
 
-def _build_coverage_top10_indices(rows) -> tuple[list, list, dict, dict]:
-    """Count operators and type codes across coverage rows and return top-10 index maps.
+def _build_coverage_top10_indices(rows: Iterable[tuple]) -> tuple[list, list, dict, dict]:
+    """Count operators and type codes over (operator, type code, positions) and return top-10 index maps.
 
     Returns (top_ops, top_tcs, op_idx_map, tc_idx_map).
     op_idx_map/tc_idx_map map each top-10 name to its 0-based index; anything
@@ -315,11 +316,11 @@ def _build_coverage_top10_indices(rows) -> tuple[list, list, dict, dict]:
     """
     op_counts: dict[str, int] = {}
     tc_counts: dict[str, int] = {}
-    for r in rows:
-        if r["operator"]:
-            op_counts[r["operator"]] = op_counts.get(r["operator"], 0) + 1
-        if r["type_code"]:
-            tc_counts[r["type_code"]] = tc_counts.get(r["type_code"], 0) + 1
+    for operator, type_code, count in rows:
+        if operator:
+            op_counts[operator] = op_counts.get(operator, 0) + count
+        if type_code:
+            tc_counts[type_code] = tc_counts.get(type_code, 0) + count
     top_ops = [op for op, _ in sorted(op_counts.items(), key=lambda x: -x[1])[:10]]
     top_tcs = [tc for tc, _ in sorted(tc_counts.items(), key=lambda x: -x[1])[:10]]
     return top_ops, top_tcs, {op: i for i, op in enumerate(top_ops)}, {tc: i for i, tc in enumerate(top_tcs)}
@@ -420,7 +421,7 @@ class StatsDB:
         self._last_written_ts: int = 0
         self._local = threading.local()  # thread-local connection storage
         self._backup_lock = threading.Lock()
-        self._coverage_heatmap_cache: dict[str, dict[int, tuple[int, list[sqlite3.Row]]]] = {}
+        self._coverage_heatmap_cache: dict[str, dict[int, tuple[int, np.ndarray]]] = {}
         # Rarity is time-gated — the rare flag changes only when a new type
         # appears, so a full-table UPDATE every minute is wasteful on Pi SD.
         self._last_rarity_recalc: float = 0.0
@@ -2102,25 +2103,19 @@ class StatsDB:
 
     def query_heatmap_options(self) -> dict:
         """Return distinct type codes and operators seen, ordered by frequency."""
+        def most_seen(conn, table: str, column: str) -> list[str]:
+            first, last = (conn.execute(f"SELECT {end}(ts) FROM {table}").fetchone()[0] for end in ("MIN", "MAX"))
+            total: Counter[str] = Counter()
+            # SQLite sorts what it groups in memory: a day at a time, not months at once.
+            for day in range(first, last + 1, 86400) if first is not None else ():
+                total.update(dict(tuple(row) for row in conn.execute(f"""
+                    SELECT {column}, SUM(count) FROM {table} WHERE ts >= ? AND ts < ? GROUP BY {column}
+                """, (day, day + 86400))))
+            return sorted(total, key=lambda name: (-total[name], name))[:200]
+
         with self._connect() as conn:
-            types = conn.execute("""
-                SELECT type_code, SUM(count) AS total
-                FROM minute_type_counts
-                GROUP BY type_code
-                ORDER BY total DESC
-                LIMIT 200
-            """).fetchall()
-            operators = conn.execute("""
-                SELECT operator, SUM(count) AS total
-                FROM minute_operator_counts
-                GROUP BY operator
-                ORDER BY total DESC
-                LIMIT 200
-            """).fetchall()
-        return {
-            "types":     [r["type_code"] for r in types],
-            "operators": [r["operator"]  for r in operators],
-        }
+            return {"types":     most_seen(conn, "minute_type_counts", "type_code"),
+                    "operators": most_seen(conn, "minute_operator_counts", "operator")}
 
     # ------------------------------------------------------------------
     # Receiver stats queries
@@ -3508,6 +3503,7 @@ class StatsDB:
 
         Points contain bearing, range, feet, military, interesting, operator index,
         type group, type code index, MLAT and aircraft index. Name index 10 is outside either top ten.
+        They come as an iterator, to be encoded a part at a time.
 
         With ``sectors``, also counts and furthest ranges of every match, not just the sample:
         [10-degree sector, MLAT, height band, count, furthest nm]. Bands split at 3,000 and 10,000 ft.
@@ -3590,17 +3586,35 @@ class StatsDB:
                                total, max_points, max_points])
             else:
                 source = f"FROM coverage_samples cs {registry} WHERE {' AND '.join(filters)}"
-            rows = conn.execute(f"""
+            cursor = conn.cursor()
+            cursor.row_factory = None
+            # Packed as they are read: as Python objects they take ten times the finished answer.
+            packed = array("d")                 # bearing, range, feet, MLAT, aircraft index
+            aircraft: dict[str, int] = {}
+            about: list[tuple] = []             # by aircraft index: military, interesting, operator, type, type group
+            for icao_, bearing, distance, altitude, from_mlat, *kind, category in cursor.execute(f"""
                 SELECT cs.icao, cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
                        COALESCE(ar.military, 0) AS military,
                        COALESCE(ar.interesting, 0) AS interesting,
                        ar.operator, ar.type_code, ar.type_category
                 {source}
                 LIMIT ?
-            """, [*params, max_points]).fetchall()
+            """, [*params, max_points]):
+                index = aircraft.setdefault(icao_, len(aircraft))
+                if index == len(about):
+                    about.append((*kind, self._get_type_group_idx(kind[3], category)))
+                packed.extend((round(bearing, 1), round(distance, 1), int(altitude), int(from_mlat), index))
 
-        top_ops, top_tcs, op_idx_map, tc_idx_map = _build_coverage_top10_indices(rows)
-        aircraft: dict[str, int] = {}
+        seen = Counter(packed[4::5])
+        top_ops, top_tcs, op_idx_map, tc_idx_map = _build_coverage_top10_indices(
+            (operator_, type_code, seen[index]) for index, (_, _, operator_, type_code, _) in enumerate(about))
+
+        def points() -> Iterator[list]:
+            for bearing, distance, altitude, from_mlat, index in zip(*(packed[i::5] for i in range(5))):
+                index = int(index)
+                is_military, is_interesting, operator_, type_code, group = about[index]
+                yield [bearing, distance, int(altitude), int(is_military), int(is_interesting),
+                       op_idx_map.get(operator_, 10), group, tc_idx_map.get(type_code, 10), int(from_mlat), index]
 
         TYPE_GROUP_LABELS = [
             'Widebody', 'Narrowbody', 'Regional', 'Biz Jet',
@@ -3608,22 +3622,14 @@ class StatsDB:
         ]
 
         return {
-            "count":       len(rows),
+            "count":       len(packed) // 5,
             "total":       total,
             "anchor_ts":   anchor_ts,
             "operators":   top_ops,
             "type_codes":  top_tcs,
             "type_groups": TYPE_GROUP_LABELS,
             "sectors":     extremes,
-            "points": [
-                [round(r["bearing_deg"], 1), round(r["range_nm"], 1),
-                 int(r["altitude"]), int(r["military"]), int(r["interesting"]),
-                 op_idx_map.get(r["operator"], 10),
-                 self._get_type_group_idx(r["type_code"], r["type_category"]),
-                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"]),
-                 aircraft.setdefault(r["icao"], len(aircraft))]
-                for r in rows
-            ],
+            "points":      points(),
             "aircraft":    list(aircraft),
         }
 
@@ -3633,10 +3639,10 @@ class StatsDB:
         Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx, callsigns,
                  points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
         dt_s is seconds since start_ts.  Only tracks with >= 2 points are included.
+        tracks is an iterator: a day of points as Python objects takes ten times the finished answer.
         callsigns is [[dt_s, callsign], ...]: the one in use from each visit's start.
         """
-        from collections import defaultdict
-        raw: dict[str, list] = defaultdict(list)
+        raw: dict[str, array] = defaultdict(lambda: array("d"))   # five numbers a point
         with self._connect() as conn:
             cursor = conn.cursor()
             cursor.row_factory = None   # plain tuples: a day is ~200k rows
@@ -3647,8 +3653,7 @@ class StatsDB:
                 WHERE ts >= ? AND ts <= ? AND range_nm > 0 AND altitude > 0
                 ORDER BY ts
             """, (start_ts, end_ts)):
-                raw[icao].append([ts - start_ts, round(bearing, 1), round(range_nm, 1),
-                                  int(altitude), int(mlat)])
+                raw[icao].extend((ts - start_ts, round(bearing, 1), round(range_nm, 1), int(altitude), int(mlat)))
             # Look up each aircraft once, not once per position.
             registry = {row[0]: row[1:] for row in cursor.execute("""
                 SELECT icao, military, interesting, type_code, type_category, operator
@@ -3663,13 +3668,17 @@ class StatsDB:
             """, (start_ts - 86400, end_ts, start_ts)):
                 callsigns[icao].append([visit_start - start_ts, callsign])
 
-        tracks = []
+        return {"start_ts": start_ts, "end_ts": end_ts, "tracks": self._timelapse_tracks(raw, registry, callsigns)}
+
+    def _timelapse_tracks(self, raw: dict[str, array], registry: dict, callsigns: dict) -> Iterator[dict]:
         for icao in sorted(raw):
-            points = raw[icao]
-            if len(points) < 2:
+            packed = raw.pop(icao)
+            if len(packed) < 10:
                 continue
+            ts, bearing, range_nm, altitude, mlat = (packed[i::5] for i in range(5))
+            points = [list(point) for point in zip(map(int, ts), bearing, range_nm, map(int, altitude), map(int, mlat))]
             military, interesting, type_code, type_category, operator = registry.get(icao, (0, 0, None, None, None))
-            tracks.append({
+            yield {
                 "icao":        icao,
                 "military":    bool(military),
                 "interesting": bool(interesting),
@@ -3679,8 +3688,7 @@ class StatsDB:
                 "callsigns":   callsigns.get(icao, []),
                 "mlat":        bool(points[0][4]),
                 "points":      points,
-            })
-        return {"start_ts": start_ts, "end_ts": end_ts, "tracks": tracks}
+            }
 
     def query_coverage_range_trend(
         self, days: int = 90, *, include_warming: bool = False, include_counts: bool = False,
@@ -3714,7 +3722,7 @@ class StatsDB:
 
         # A month is millions of samples: take them a block at a time and keep only the
         # count per cell. A cell is one number, its row times _FLOW_COLUMNS plus its column.
-        keys, counts = [], []
+        key, total = np.empty(0, np.int64), np.empty(0)
         with self._connect() as conn:
             cursor = conn.cursor()
             cursor.row_factory = None
@@ -3733,19 +3741,15 @@ class StatsDB:
                                                    np.cos(angle) - sin_rlat * sin_lat))
                 cell = (np.floor(lat / grid_deg).astype(np.int64) * _FLOW_COLUMNS
                         + np.floor(lon / grid_deg).astype(np.int64) + _FLOW_COLUMNS // 2)
-                key, count = np.unique(cell, return_counts=True)
-                keys.append(key)
-                counts.append(count)
+                seen, count = np.unique(cell, return_counts=True)
+                key, where = np.unique(np.concatenate([key, seen]), return_inverse=True)
+                total = np.bincount(where, weights=np.concatenate([total, count]))
 
-        cells = []
-        if keys:
-            key, where = np.unique(np.concatenate(keys), return_inverse=True)
-            total = np.bincount(where, weights=np.concatenate(counts)).astype(int)
-            rows, columns = np.divmod(key, _FLOW_COLUMNS)
-            cells = [
-                [round(row * grid_deg, 5), round((column - _FLOW_COLUMNS // 2) * grid_deg, 5), count]
-                for row, column, count in zip(rows.tolist(), columns.tolist(), total.tolist())
-            ]
+        rows, columns = np.divmod(key, _FLOW_COLUMNS)
+        cells = [
+            [round(row * grid_deg, 5), round((column - _FLOW_COLUMNS // 2) * grid_deg, 5), count]
+            for row, column, count in zip(rows.tolist(), columns.tolist(), total.astype(int).tolist())
+        ]
         return {
             "cells": cells,
             "max_count": max((count for _, _, count in cells), default=0),
@@ -3756,15 +3760,16 @@ class StatsDB:
 
     def _coverage_heatmap_rows(
         self, bucket_sql: str, filter_sql: str, min_ts: int, current_hour: int,
-    ) -> list[sqlite3.Row]:
-        """Reuse recent complete hours and read the moving edges from the source table."""
+    ) -> np.ndarray:
+        """Rows of minute, bucket and number of aircraft, in order. Recent complete hours are
+        reused, and the moving edges read from the source table."""
         first_hour = max(
             -(-min_ts // _HEATMAP_HOUR_S) * _HEATMAP_HOUR_S,
             current_hour - _HEATMAP_CACHE_HOURS * _HEATMAP_HOUR_S,
         )
         previous = self._coverage_heatmap_cache.get(bucket_sql, {})
-        cache: dict[int, tuple[int, list[sqlite3.Row]]] = {}
-        rows: list[sqlite3.Row] = []
+        cache: dict[int, tuple[int, np.ndarray]] = {}
+        rows: list[np.ndarray] = [np.empty((0, 3), np.uint32)]
 
         with self._connect() as conn:
             # Revisions and raw rows must come from the same WAL snapshot when
@@ -3779,26 +3784,29 @@ class StatsDB:
             def read_range(start: int, end: int | None) -> None:
                 bounds = "ts >= ?" if end is None else "ts >= ? AND ts < ?"
                 params = (start,) if end is None else (start, end)
-                fetched = conn.execute(f"""
+                cursor = conn.cursor()
+                cursor.row_factory = None
+                cursor.execute(f"""
                     SELECT (ts / 60) * 60 AS minute_ts,
                            {bucket_sql} AS bucket, COUNT(DISTINCT icao) AS cnt
                     FROM coverage_samples
                     WHERE {bounds} AND {filter_sql}
                     GROUP BY minute_ts, bucket
                     ORDER BY minute_ts, bucket
-                """, params).fetchall()
-                rows.extend(fetched)
+                """, params)
+                blocks = [rows[0]]
+                while block := cursor.fetchmany(10_000):
+                    blocks.append(np.array(block, np.uint32))   # 12 bytes a row, 200 as Python objects
+                fetched = np.concatenate(blocks)
+                rows.append(fetched)
 
                 # Only complete hours within the recent, bounded cache window
                 # are reusable on the next request.
                 start_hour = max(first_hour, -(-start // _HEATMAP_HOUR_S) * _HEATMAP_HOUR_S)
                 end_hour = min(current_hour, end) if end is not None else current_hour
                 for hour in range(start_hour, end_hour, _HEATMAP_HOUR_S):
-                    cache[hour] = (revisions.get(hour, 0), [])
-                for row in fetched:
-                    hour = row["minute_ts"] // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S
-                    if hour in cache:
-                        cache[hour][1].append(row)
+                    first, last = np.searchsorted(fetched[:, 0], (hour, hour + _HEATMAP_HOUR_S))
+                    cache[hour] = (revisions.get(hour, 0), fetched[first:last].copy())
 
             next_ts = min_ts
             for hour in range(first_hour, current_hour, _HEATMAP_HOUR_S):
@@ -3807,13 +3815,19 @@ class StatsDB:
                     continue
                 if next_ts < hour:
                     read_range(next_ts, hour)
-                rows.extend(cached[1])
+                rows.append(cached[1])
                 cache[hour] = cached
                 next_ts = hour + _HEATMAP_HOUR_S
             read_range(next_ts, None)
 
         self._coverage_heatmap_cache[bucket_sql] = cache
-        return rows
+        return np.concatenate(rows)
+
+    @staticmethod
+    def _heatmap_cells(rows: np.ndarray, min_ts: int) -> tuple[int, list[list[int]], int]:
+        """How many minutes, the cells [minute index, bucket, count], and the largest bucket."""
+        cells = np.column_stack(((rows[:, 0].astype(np.int64) - min_ts) // 60, rows[:, 1:]))
+        return int(cells[-1, 0]) + 1, cells.tolist(), int(rows[:, 1].max())
 
     def query_alt_heatmap(self, hours: int = 24) -> dict:
         """Return altitude-time heatmap data from coverage_samples.
@@ -3832,17 +3846,10 @@ class StatsDB:
             min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
         )
 
-        if not rows:
+        if not len(rows):
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_alt_observed": 0}
 
-        max_ts = int(rows[-1]["minute_ts"])
-        minutes = (max_ts - min_ts) // 60 + 1
-        max_alt_observed = max(int(r["bucket"]) for r in rows)
-
-        cells = [
-            [(int(r["minute_ts"]) - min_ts) // 60, int(r["bucket"]), int(r["cnt"])]
-            for r in rows
-        ]
+        minutes, cells, max_alt_observed = self._heatmap_cells(rows, min_ts)
         return {"min_ts": min_ts, "minutes": minutes, "cells": cells, "max_alt_observed": max_alt_observed}
 
     def query_range_heatmap(self, hours: int = 24) -> dict:
@@ -3860,17 +3867,10 @@ class StatsDB:
             min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
         )
 
-        if not rows:
+        if not len(rows):
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_range_observed": 0}
 
-        max_ts = int(rows[-1]["minute_ts"])
-        minutes = (max_ts - min_ts) // 60 + 1
-        max_range_observed = max(int(r["bucket"]) for r in rows)
-
-        cells = [
-            [(int(r["minute_ts"]) - min_ts) // 60, int(r["bucket"]), int(r["cnt"])]
-            for r in rows
-        ]
+        minutes, cells, max_range_observed = self._heatmap_cells(rows, min_ts)
         return {"min_ts": min_ts, "minutes": minutes, "cells": cells, "max_range_observed": max_range_observed}
 
     def query_signal_heatmap(self, hours: int = 24) -> dict:
@@ -3890,18 +3890,16 @@ class StatsDB:
             min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
         )
 
-        if not rows:
+        if not len(rows):
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_dbfs_bucket": 0}
 
         heatmap: dict[tuple[int, int], int] = defaultdict(int)
-        max_ts = int(rows[-1]["minute_ts"])
+        max_ts = int(rows[-1, 0])
         max_dbfs_bucket = 0
-        for row in rows:
-            bucket = _raw_signal_to_dbfs_bucket(row["bucket"])
+        for minute_ts, raw, count in rows.tolist():
+            bucket = _raw_signal_to_dbfs_bucket(raw)
             if bucket is None:
                 continue
-            minute_ts = int(row["minute_ts"])
-            count = int(row["cnt"])
             heatmap[(minute_ts, bucket)] += count
             max_dbfs_bucket = max(max_dbfs_bucket, bucket)
 

@@ -102,6 +102,17 @@ def test_heatmap_lists_are_read_once_and_refreshed_behind_the_page(tmp_path, mon
     assert db.heatmap_options()["types"] == [2] and len(reads) == 2
 
 
+def test_heatmap_lists_add_up_all_days_with_the_most_seen_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(db_module.config, "DB_PATH", tmp_path / "test.db")
+    db = db_module.StatsDB()
+    assert db.query_heatmap_options() == {"types": [], "operators": []}
+    with db._connect() as conn:
+        conn.executemany("INSERT INTO minute_type_counts VALUES (?, ?, ?)", [
+            (60, "B738", 3), (60, "A320", 2), (86_460, "A320", 2), (300_000, "C172", 3)])
+        conn.execute("INSERT INTO minute_operator_counts VALUES (86400, 'Fleet', 1)")
+    assert db.query_heatmap_options() == {"types": ["A320", "B738", "C172"], "operators": ["Fleet"]}
+
+
 def test_failed_heatmap_refresh_keeps_the_old_lists_and_tries_again(tmp_path, monkeypatch):
     monkeypatch.setattr(db_module.config, "DB_PATH", tmp_path / "test.db")
     db = db_module.StatsDB()
