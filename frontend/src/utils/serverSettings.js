@@ -1,10 +1,22 @@
 // The fields of the server's settings. `name` is the server's name for each.
 // type: text, number, switch, choice, country or secret (can be replaced, is never shown).
+export const BEAST_FIELDS = [
+  { name: 'BEAST_CONTROL', label: 'Send commands to a hardware Beast', type: 'switch' },
+  { name: 'BEAST_DF_FILTER', label: 'Receive only DF11, DF17 and DF18 for Mode S', type: 'switch' },
+  { name: 'BEAST_CLASSIC', label: 'This port uses a Beast Classic listener (B)', type: 'switch' },
+  { name: 'BEAST_SUPPRESS_045', label: 'Suppress DF0, DF4 and DF5', type: 'switch' },
+  { name: 'BEAST_MODE_AC', label: 'Request Mode A/C messages', type: 'switch' },
+  { name: 'BEAST_CRC', label: 'Check CRC', type: 'switch' },
+  { name: 'BEAST_FEC', label: 'Correct single-bit errors', type: 'switch' },
+  { name: 'BEAST_VERBATIM', label: 'Request verbatim messages', type: 'switch' },
+]
+
 export const RECEIVER_FIELDS = [
   { name: 'BEAST_HOST', label: 'Address', type: 'text', wide: true },
   { name: 'BEAST_PORT', label: 'Port', type: 'number' },
   { name: 'HOME_COUNTRY', label: 'Home country', type: 'country' },
   { name: 'RECEIVER_ALT_FT', label: 'Antenna height above sea level (ft)', type: 'number', placeholder: 'ground' },
+  ...BEAST_FIELDS,
 ]
 
 export const MLAT_FIELDS = [

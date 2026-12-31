@@ -34,6 +34,7 @@ import config
 import commb_api
 import enrichment
 from beast_client import BeastClient
+from beast_control import BeastControl
 from frame_queue import FrameQueue
 from radar_queue import put_events
 from receiver_metrics import percentile
@@ -812,7 +813,8 @@ def _enqueue_frames(frames: list[dict], stream: str | None = None) -> None:
 
 async def _beast_runner() -> None:
     global _receiver_client, _receiver_connections
-    client = _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, name="receiver",
+    control = BeastControl(config)
+    client = _receiver_client = BeastClient(*control.endpoint, name="receiver", control=control,
                                             on_batch=_enqueue_frames, connections=_receiver_connections)
     try:
         await client.run()
@@ -856,6 +858,8 @@ def _settings_changed(names: set[str]) -> None:
     work = []
     if names & {"BEAST_HOST", "BEAST_PORT", "MLAT_SERVERS"}:
         work.append(_connect_feeds())
+    elif any(name.startswith("BEAST_") for name in names) and _receiver_client is not None:
+        work.append(_receiver_client.control.update(config))
     if "AIRCRAFT_TIMEOUT" in names or "HIRES_MAX_AGE_S" in names:
         _apply_memory_policy(memory_policy.get_status()["memory_level"])
     if "HIRES_MAX_POINTS" in names:
@@ -2887,6 +2891,20 @@ async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
 
 
 
+
+
+@app.get("/api/settings/beast-control")
+async def beast_control_status() -> dict:
+    client = _receiver_client
+    if settings_store.used_at_start("INGEST_MODE") == "readsb":
+        status = "unavailable"
+    elif not config.BEAST_CONTROL:
+        status = "off"
+    elif client is None or client.control.endpoint != (config.BEAST_HOST, config.BEAST_PORT):
+        status = "pending"
+    else:
+        status = client.control.state
+    return {"state": status, "generation": client.connections if client else _receiver_connections}
 
 
 @app.get("/api/stats")

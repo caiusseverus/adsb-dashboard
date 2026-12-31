@@ -138,6 +138,14 @@ class Setting:
 SETTINGS: dict[str, Setting] = {
     "BEAST_HOST": Setting("localhost", host),
     "BEAST_PORT": Setting(30005, _whole(1, 65535)),
+    "BEAST_CONTROL": Setting(False, _switch),
+    "BEAST_CLASSIC": Setting(False, _switch),
+    "BEAST_DF_FILTER": Setting(False, _switch),
+    "BEAST_SUPPRESS_045": Setting(False, _switch),
+    "BEAST_MODE_AC": Setting(False, _switch),
+    "BEAST_CRC": Setting(True, _switch),
+    "BEAST_FEC": Setting(True, _switch),
+    "BEAST_VERBATIM": Setting(False, _switch),
     "HOME_COUNTRY": Setting("", _text(80)),
     "RECEIVER_ALT_FT": Setting(0.0, _altitude),
     "MLAT_SERVERS": Setting("", _mlat),
@@ -336,16 +344,22 @@ def save(db, changes: dict[str, Any]) -> set[str]:
     Returns the names whose value in use is now different."""
     with _lock:
         texts = {}
+        endpoint_changed = False
         for name, value in changes.items():
             if name not in SETTINGS or name in ELSEWHERE:
                 raise ValueError(f"{name} is not a setting")
             raw = "" if value is None else str(value).lower() if isinstance(value, bool) else str(value).strip()
-            if raw:
-                try:
-                    SETTINGS[name].read(raw)
-                except ValueError as exc:
-                    raise ValueError(f"{name} {exc}") from None
+            try:
+                parsed = SETTINGS[name].read(raw) if raw else SETTINGS[name].default
+            except ValueError as exc:
+                raise ValueError(f"{name} {exc}") from None
+            if name in {"BEAST_HOST", "BEAST_PORT"} and parsed != getattr(config, name):
+                endpoint_changed = True
             texts[_key(name)] = raw
+        if endpoint_changed:
+            # Permission to send commands and the meaning of G/g belong to the listener.
+            texts.setdefault(_key("BEAST_CONTROL"), "false")
+            texts.setdefault(_key("BEAST_CLASSIC"), "false")
         used = (*(n for n, s in SETTINGS.items() if not s.restart), "MLAT_SERVERS", "RECEIVER_ALT_SET")
         before = {name: getattr(config, name) for name in used}
         db.save_settings(texts)

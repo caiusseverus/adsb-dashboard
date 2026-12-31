@@ -39,6 +39,14 @@ def host_port() -> int:
 
 BEAST_HOST: str = "localhost"
 BEAST_PORT: int = 30005
+BEAST_CONTROL: bool = False
+BEAST_CLASSIC: bool = False
+BEAST_DF_FILTER: bool = False
+BEAST_SUPPRESS_045: bool = False
+BEAST_MODE_AC: bool = False
+BEAST_CRC: bool = True
+BEAST_FEC: bool = True
+BEAST_VERBATIM: bool = False
 AIRCRAFT_TIMEOUT: int = 60
 
 

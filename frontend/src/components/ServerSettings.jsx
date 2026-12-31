@@ -1,7 +1,8 @@
 import { useId, useState } from 'react'
 import { requestJson } from '../utils/serverError'
-import { CONNECTION, fieldText, fieldValue, inLabels, unsavedAfter } from '../utils/serverSettings'
+import { BEAST_FIELDS, CONNECTION, RECEIVER_FIELDS, fieldText, fieldValue, inLabels, unsavedAfter } from '../utils/serverSettings'
 import { Message, NotLoaded, failed, useUnsaved } from './settingsParts'
+import BeastControls from './BeastControls'
 import styles from '../pages/SettingsPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -42,12 +43,21 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   useUnsaved(edited, 'settings')
   if (!data) return <NotLoaded what="the settings" error={error} retry={load} />
 
+  const receiver = fields === RECEIVER_FIELDS
   const valueOf = field => draft[field.name] ?? fieldText(field, data.values[field.name])
   const edit = (field, value) => {
     setMsg(null)
-    setDraft(({ [field.name]: _, ...rest }) =>
+    setDraft(({ [field.name]: _, ...rest }) => {
+      if (receiver && ['BEAST_HOST', 'BEAST_PORT'].includes(field.name)) {
+        // An opt-in is only valid for the address and port where it was made.
+        for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC']) {
+          if (busy === 'save' || data.values[key]) rest[key] = false
+          else delete rest[key]
+        }
+      }
       // During a save the old value counts as an edit too: it undoes what is being saved.
-      busy !== 'save' && value === fieldText(field, data.values[field.name]) ? rest : { ...rest, [field.name]: value })
+      return busy !== 'save' && value === fieldText(field, data.values[field.name]) ? rest : { ...rest, [field.name]: value }
+    })
   }
 
   // sent: the part of the draft that the changes save
@@ -67,7 +77,12 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   }
   const save = event => {
     event.preventDefault()
-    send(Object.fromEntries(fields.filter(f => f.name in draft).map(f => [f.name, fieldValue(f, draft[f.name])])), draft)
+    const changes = Object.fromEntries(fields.filter(f => f.name in draft).map(f => [f.name, fieldValue(f, draft[f.name])]))
+    if (receiver && ('BEAST_HOST' in draft || 'BEAST_PORT' in draft)) {
+      // Rechecking a box may match the old endpoint's value and leave no draft entry.
+      for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC']) changes[key] = draft[key] ?? data.values[key]
+    }
+    send(changes, draft)
   }
 
   const connect = async () => {
@@ -99,8 +114,9 @@ export default function ServerSettings({ server, fields, onSaved, test = false }
   const waiting = fields.some(f => data.restart.includes(f.name))
   return (
     <form className={styles.form} onSubmit={save}>
-      {fields.map(field => <Field key={field.name} field={field} value={valueOf(field)} saved={data.set[field.name]}
+      {fields.filter(field => !BEAST_FIELDS.includes(field)).map(field => <Field key={field.name} field={field} value={valueOf(field)} saved={data.set[field.name]}
         countries={data.countries} onChange={value => edit(field, value)} />)}
+      {receiver && <BeastControls saved={data.values} draft={draft} edit={edit} />}
       <div className={styles.formEnd}>
         <button type="submit" data-kind="primary" disabled={!edited || !!busy}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
         {test && <button type="button" onClick={connect} disabled={!!busy}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>}

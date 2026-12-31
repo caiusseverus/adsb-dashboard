@@ -17,6 +17,8 @@ ROOT = BACKEND.parent
 
 # A value other than the default for every setting that moved.
 MOVED = {
+    "BEAST_CONTROL": "true", "BEAST_CLASSIC": "true", "BEAST_DF_FILTER": "true", "BEAST_SUPPRESS_045": "true",
+    "BEAST_MODE_AC": "true", "BEAST_CRC": "false", "BEAST_FEC": "false", "BEAST_VERBATIM": "true",
     "BEAST_HOST": "adsbpi", "BEAST_PORT": "30006", "RECEIVER_LAT": "51.5", "RECEIVER_LON": "-0.25",
     "HOME_COUNTRY": "United Kingdom", "RECEIVER_ALT_FT": "32m", "MLAT_SERVERS": "ADSBx@feeder:30158,FlightAware:30105",
     "AIRCRAFT_TIMEOUT": "90", "RARE_THRESHOLD": "3", "MAX_RANGE_NM": "250", "MINUTE_STATS_RETENTION_DAYS": "20",
@@ -29,6 +31,8 @@ MOVED = {
     "MLAT_FUSION": "Kalman", "GHOST_FILTER_MSGS": "4", "HIRES_MAX_AGE_S": "21600", "HIRES_MAX_POINTS": "500000",
 }
 IN_USE = {
+    "BEAST_CONTROL": True, "BEAST_CLASSIC": True, "BEAST_DF_FILTER": True, "BEAST_SUPPRESS_045": True,
+    "BEAST_MODE_AC": True, "BEAST_CRC": False, "BEAST_FEC": False, "BEAST_VERBATIM": True,
     "BEAST_HOST": "adsbpi", "BEAST_PORT": 30006, "HOME_COUNTRY": "United Kingdom",
     "RECEIVER_ALT_FT": pytest.approx(104.98688), "RECEIVER_ALT_SET": True,
     "MLAT_SERVERS": [("ADSBx", "feeder", 30158), ("FlightAware", "adsbpi", 30105)],
@@ -134,6 +138,30 @@ def test_changes_are_all_checked_before_any_is_saved(store):
     assert settings_store.save(store, {"BEAST_HOST": ""}) == {"BEAST_HOST"} and config.BEAST_HOST == "localhost"
 
 
+def test_beast_control_upgrade_and_save(store):
+    store.save_settings({"settings_imported": "true", "setting.BEAST_HOST": "pi"})
+    settings_store.load(store)
+    profile = {name: value for name, value in IN_USE.items() if name.startswith("BEAST_") and isinstance(value, bool)}
+    assert {name: getattr(config, name) for name in profile} == {name: not value for name, value in profile.items()}
+    with pytest.raises(ValueError, match="BEAST_CONTROL must be true or false"):
+        settings_store.save(store, {"BEAST_CONTROL": "Cdfij"})
+    assert settings_store.save(store, profile) == set(profile)
+    settings_store.load(store)
+    values = settings_store.current(store)["values"]
+    assert {name: values[name] for name in profile} == profile
+
+
+@pytest.mark.parametrize("endpoint", [{"BEAST_HOST": "other"}, {"BEAST_PORT": 40005}, {"BEAST_HOST": ""}])
+def test_beast_control_is_specific_to_the_listener(store, monkeypatch, endpoint):
+    _start(store, monkeypatch, {"BEAST_HOST": "pi", "BEAST_CONTROL": "true", "BEAST_CLASSIC": "true"})
+    assert not settings_store.save(store, {"BEAST_HOST": " pi ", "BEAST_PORT": "030005"})
+    assert settings_store.save(store, endpoint) >= {"BEAST_CONTROL", "BEAST_CLASSIC"}
+    settings_store.load(store)
+    assert not config.BEAST_CONTROL and not config.BEAST_CLASSIC
+    settings_store.save(store, {"BEAST_HOST": "new", "BEAST_CONTROL": True, "BEAST_CLASSIC": True})
+    assert config.BEAST_CONTROL and config.BEAST_CLASSIC
+
+
 def test_secrets_are_never_sent_back(store, monkeypatch):
     _start(store, monkeypatch, MOVED)
     current = settings_store.current(store)
@@ -188,7 +216,7 @@ def test_the_code_reads_only_advanced_settings_from_the_environment():
 def test_moved_advanced_and_obsolete_do_not_overlap():
     kinds = [settings_store.MOVED, settings_store.ADVANCED, settings_store.OBSOLETE]
     assert sum(map(len, kinds)) == len(frozenset().union(*kinds))
-    assert (len(settings_store.MOVED), len(settings_store.OBSOLETE)) == (35, 19)
+    assert (len(settings_store.MOVED), len(settings_store.OBSOLETE)) == (43, 19)
 
 
 def test_the_page_offers_every_setting():

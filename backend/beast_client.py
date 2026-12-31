@@ -21,6 +21,7 @@ from collections import deque
 from typing import Callable, Optional, Tuple, Union
 
 from beast_clock import UNTIMED
+from beast_control import BeastControl
 
 try:
     import decode_cffi as _decode_cffi
@@ -51,9 +52,10 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
 class BeastClient:
     def __init__(self, host: str, port: int, on_message: Callable[[dict], None] | None = None,
                  name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None,
-                 connections: int = 0, silent_after_s: float = 0.0):
+                 connections: int = 0, silent_after_s: float = 0.0, control: BeastControl | None = None):
         if (on_message is None) == (on_batch is None):
             raise ValueError("Supply exactly one Beast message or batch handler")
+        self.control = control
         self._on_batch = on_batch
         self._name = name  # says in the log which stream a line is about
         self._host = host
@@ -109,12 +111,16 @@ class BeastClient:
         reconnect_discarded_bytes += len(self._buf)
         self._buf.clear()
         try:
+            if self.control is not None:
+                await self.control.connected(writer)
             if self._native_parser is not None:
                 reconnect_discarded_bytes += self._native_parser.reset()
             while self._running:
                 # wait_for raises TimeoutError, which is caught in run()
                 chunk = await asyncio.wait_for(reader.read(_READ_BYTES), timeout=30)
                 if not chunk:
+                    if self.control is not None and writer.is_closing() and self.control.state != "failed":
+                        return  # A local reset needs no network failure delay.
                     raise ConnectionError("Remote closed the connection")
                 # A split frame is received when its last byte arrives. All
                 # frames completed by this read share the same clock sample.
@@ -157,6 +163,8 @@ class BeastClient:
                     await asyncio.sleep(_GATHER_S)
         finally:
             self.connected = False
+            if self.control is not None:
+                self.control.disconnected()
             writer.close()
             try:
                 await writer.wait_closed()
