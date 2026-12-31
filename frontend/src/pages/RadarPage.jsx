@@ -7,6 +7,7 @@ import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import RadarOverview from '../components/RadarOverview'
+import RadarProgress from '../components/RadarProgress'
 import RadarDiagnostics from '../components/RadarDiagnostics'
 import { codeRadars } from '../utils/radarList'
 import RadarTimingWorkspace from '../components/RadarTimingWorkspace'
@@ -158,6 +159,7 @@ async function trackedRadarFetchJson(url, { endpoint, trigger, signal, ...option
 
 function useRadarStatus() {
   const [receiverPosition, setReceiverPosition] = useState(null)
+  const [placed, setPlaced] = useState(true) // whether the receiver has a location; taken to until read
   const [eventLosses, setEventLosses] = useState(null)
   const [radarOff, setRadarOff] = useState(null)
 
@@ -172,6 +174,7 @@ function useRadarStatus() {
       const lat = d?.config?.receiver_lat
       const lon = d?.config?.receiver_lon
       if (lat != null && lon != null) setReceiverPosition(was => was?.lat === lat && was.lon === lon ? was : { lat, lon })
+      if (d?.config) setPlaced(lat != null && lon != null)
       // Shown only while more is being lost, not for a loss long past.
       const losses = d?.radar_core?.event_losses
       if (losses) {
@@ -183,7 +186,7 @@ function useRadarStatus() {
     return poll(read, { ms: 60_000, timeoutMs: 30_000, onData: take })
   }, [])
 
-  return { receiverPosition, eventLosses, radarOff }
+  return { receiverPosition, placed, eventLosses, radarOff }
 }
 
 function EventLossNotice({ losses, debug }) {
@@ -242,7 +245,7 @@ const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 export default function RadarPage({ debugMode = false, localise = false }) {
   const { codes } = useRadarCodes()
   const { radars, copies } = useRadarTracks()
-  const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
+  const { receiverPosition, placed, eventLosses, radarOff } = useRadarStatus()
   const [iid] = useUrlState('code', null, wholeNumber) // shows the radars of this code only
   const [radarId] = useUrlState('radar', null, wholeNumber) // the open radar
   const code = codes?.find(item => item.iid === iid)
@@ -266,6 +269,7 @@ export default function RadarPage({ debugMode = false, localise = false }) {
           </div>
         )}
         <EventLossNotice losses={eventLosses} debug={debugMode} />
+        {!radarOff && <RadarProgress placed={placed} locating={localise} />}
         <div className={styles.columns}>
           <div data-slot="radar-list">
             <MemoRadarListPanel iid={iid} quiet={codes != null && !isHeard(code, Date.now() / 1000)} onAllCodes={allCodes}

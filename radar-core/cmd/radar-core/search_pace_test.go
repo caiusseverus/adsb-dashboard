@@ -77,6 +77,40 @@ func TestTheSearchWorksHarderWhenTheMachineIsIdle(t *testing.T) {
 	}
 }
 
+func TestTheFirstRoundIsTheFirstSearchOfCodesWithoutAConfirmedRadar(t *testing.T) {
+	s := newFamilyShadow("", "1", nil)
+	now := time.Unix(1_800_000_000, 0)
+	want := func(want bool, when string) {
+		t.Helper()
+		if got := s.firstRound(now); got != want {
+			t.Errorf("%s: first round %v, want %v", when, got, want)
+		}
+	}
+	want(false, "nothing heard")
+	s.iids[3] = &familyIID{bursts: make([]famBurst, 8)}
+	want(false, "too few bursts to search")
+	s.iids[3].bursts = make([]famBurst, famMinBursts)
+	want(true, "a new code due")
+	s.setKnown(3, &knownRadars{tentative: 1})
+	want(true, "its radar not confirmed yet")
+	s.setKnown(3, &knownRadars{periods: []float64{4}})
+	want(false, "a radar is confirmed there, as after a restart")
+	s.setKnown(3, nil)
+
+	if iid, ok := s.due(now); !ok || iid != 3 {
+		t.Fatalf("searched code %d, want 3", iid)
+	}
+	s.queue = []familyJob{{iid: 3}}
+	want(true, "a fit of its first search")
+	s.queue = nil
+	want(false, "searched, nothing due")
+	now = now.Add(famInterval)
+	want(false, "its second search due")
+	s.due(now)
+	s.queue = []familyJob{{iid: 3}}
+	want(false, "a fit of its second search")
+}
+
 func TestHostCPUReadsTheIdleShareBetweenReadings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stat")
 	write := func(line string) {

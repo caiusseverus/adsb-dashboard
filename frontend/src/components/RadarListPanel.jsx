@@ -12,6 +12,7 @@ import { countRadars, countCopies, formatPosition, parsePosition, radarLabel } f
 import { fmtClock } from '../utils/format'
 import { listedRadars, radarRow, SORTS } from '../utils/radarTable'
 import { syncState } from '../utils/radarTiming'
+import { isStarting } from '../utils/radarProgress'
 import { liveRadar } from '../utils/radarUnderstanding'
 import { closeRadar, openRadar } from '../utils/address'
 import { codeName } from '../utils/codeName'
@@ -98,6 +99,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   const [text, setText] = useUrlState('find', '')
   const [sort, setSort] = useUrlState('sort', 'distance', SORTS)
   const [possible, setPossible] = useUrlState('possible', false)
+  const starting = isStarting(radars) // then the possible radars are shown too, as there is little else
   const [fitRequest, setFitRequest] = useState(null)
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
@@ -113,10 +115,11 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   const live = openRow ?? (iid == null ? liveRadar(rows, liveIdRef.current) : null)
   if (live && receiver) liveIdRef.current = live.radar.id
   const shown = openRow?.radar ?? null
-  const listedRows = rows && listedRadars(rows, { iid, text, possible, openId: radarId, sort })
-  // On the map: located radars only, of the chosen code or all, and always the open one and the one being pinned.
-  const drawn = useMemo(() => (known ?? []).filter(radar => radar.confirmed && (iid == null || radar.iid === iid || radar.id === radarId || radar.id === editingId)),
-    [known, iid, radarId, editingId])
+  const listedRows = rows && listedRadars(rows, { iid, text, possible: possible || starting, openId: radarId, sort })
+  // On the map: located radars only, but possible ones too at the start; of the chosen code or all, and always the open one and the one being pinned.
+  const drawn = useMemo(() => (known ?? []).filter(radar => (radar.confirmed || starting && radar.lat != null)
+    && (iid == null || radar.iid === iid || radar.id === radarId || radar.id === editingId)),
+    [known, iid, radarId, editingId, starting])
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
@@ -341,7 +344,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
               value={text} onChange={event => setText(event.target.value)} />
             {iid == null ? (
               <>
-                {radars.length > confirmed.length && (
+                {!starting && radars.length > confirmed.length && (
                   <label><input type="checkbox" checked={possible} onChange={event => setPossible(event.target.checked)} /> Possible radars</label>
                 )}
                 <button type="button" className={styles.textButton} onClick={() => glideTo(document.querySelector('[data-slot="codes"]'))}>Choose a code</button>

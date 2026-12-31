@@ -108,8 +108,8 @@ export function MapLegend({ pulse }) {
 // osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
 // click on one puts the pin on it. viewRef is given the map's bounds and zoom,
 // and onZoom is told each new zoom.
-// The open radar (shown) has its own colour, and a white ring. A possible radar is drawn only while it is
-// open, dashed, since its place rests on one or two fits.
+// The open radar (shown) has its own colour, and a white ring. A possible radar is dashed, since its place
+// rests on one or two fits. One not among radars is drawn only while it is open.
 // receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
 // fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
 export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
@@ -195,7 +195,7 @@ export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, 
   }, [radars, select, showSpreads, editingId, receiver])
 
   useEffect(() => {
-    const tentative = shown && !shown.confirmed && shown.lat != null ? [shown] : []
+    const tentative = shown && !shown.confirmed && shown.lat != null && !radars.some(radar => radar.id === shown.id) ? [shown] : []
     drawChanged(layerRef.current, drawnRef.current, [...radars, ...tentative].map(radar => {
       const open = shown != null && radar.id === shown.id
       return {

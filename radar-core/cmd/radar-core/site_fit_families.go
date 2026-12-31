@@ -139,6 +139,7 @@ type famFix struct {
 type familyIID struct {
 	bursts        []famBurst
 	lastAttempt   time.Time
+	searches      int // begun since the worker or receiver started, or the receiver moved
 	searchedInput bool
 	fitInputs     []fitInput
 	inputEndUS    float64
@@ -674,7 +675,7 @@ func (s *familyShadow) clearLocked(iid uint8) {
 		state.generation++
 		state.searchedInput = false
 		state.fitInputs = nil
-		state.lastAttempt = time.Time{}
+		state.lastAttempt, state.searches = time.Time{}, 0
 		state.long = longState{}
 	}
 	s.sorter.learn(iid, nil)
@@ -736,8 +737,18 @@ func interpolateBracket(a, b detachedFamilyFix, t float64) (lat, lon float64) {
 func (s *familyShadow) due(now time.Time) (uint8, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var chosen uint8
-	var found *familyIID
+	chosen, found := s.nextDueLocked(now)
+	if found == nil {
+		return 0, false
+	}
+	found.nextDue = now.Add(famInterval)
+	found.lastAttempt = now
+	found.searches++
+	return chosen, true
+}
+
+// nextDueLocked is the code to search next, nil if none is due.
+func (s *familyShadow) nextDueLocked(now time.Time) (chosen uint8, found *familyIID) {
 	for iid, state := range s.iids {
 		if !s.dueLocked(state, now) {
 			continue
@@ -746,12 +757,7 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 			chosen, found = iid, state
 		}
 	}
-	if found == nil {
-		return 0, false
-	}
-	found.nextDue = now.Add(famInterval)
-	found.lastAttempt = now
-	return chosen, true
+	return chosen, found
 }
 
 // dueLocked preserves the normal cooldown unless the user explicitly opts out.
@@ -1515,6 +1521,11 @@ func (s *familyShadow) run(stop <-chan struct{}) {
 				continue
 			}
 			free, known := s.cpu.freeShare()
+			if (!known || free >= searchFirstMinFree) && s.firstRound(time.Now()) {
+				s.pace(0, free, known)
+				wait = 0
+				continue
+			}
 			factor := searchIdleFactor(free, known)
 			s.pace(factor, free, known)
 			wait = max(wait, time.Duration(factor*float64(took)))

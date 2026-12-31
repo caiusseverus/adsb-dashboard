@@ -4,6 +4,7 @@ import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { describePace, describeRadarSyncs, describeRadars, describeSearch, formatRate, searchWord, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/format'
+import { describeSearchNow } from '../utils/radarProgress'
 import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './CodesPanel.module.css'
@@ -36,6 +37,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
         {codes && <span className={pageStyles.cardSub}>{codes.length} code{codes.length === 1 ? '' : 's'}{pace ? ` · ${pace}` : ''}</span>}
       </div>
       <RadarFitScheduling setting={fitScheduling} search={search} failed={failed} />
+      {codes?.length > 0 && <p className={pageStyles.setting}>Radar search: {describeSearchNow(codes, search, now) ?? 'no report lately.'}</p>}
       {failed && <div className={pageStyles.empty} role="status">Could not load codes. Retrying.</div>}
       {codes == null ? (
         !failed && <div className={pageStyles.empty}>Loading…</div>
@@ -72,7 +74,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
                         {describeRadarSyncs(code, radars).map(sync => <Badge key={sync.key} tone={sync.tone} title={debugMode ? sync.title : undefined}>{sync.label}</Badge>)}
                       </span>
                     </td>
-                    <td className={styles.search} title={debugMode ? searchState.title : undefined}>{debugMode ? searchState.text : searchWord(code)}</td>
+                    <td className={styles.search} title={debugMode ? searchState.title : undefined}>{debugMode ? searchState.text : searchWord(code, search)}</td>
                     <td className={styles.located}>{code.last_fit ? formatAgo(code.last_fit, now) : '—'}</td>
                   </tr>
                 )

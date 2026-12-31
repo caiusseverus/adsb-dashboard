@@ -54,7 +54,8 @@ test('says where the radar search stands on a code', () => {
 
 test('says in plain words where the search stands', () => {
   const word = state => searchWord(code({ search: { state } }))
-  assert.deepEqual(['gathering', 'due', 'searching', 'fitting', 'waiting'].map(word), ['Waiting for traffic', 'Searching', 'Searching', 'Searching', 'Up to date'])
+  assert.deepEqual(['gathering', 'due', 'searching', 'fitting', 'waiting'].map(word), ['Collecting replies', 'Waiting its turn', 'Searching now', 'Searching now', 'Up to date'])
+  assert.equal(searchWord(code({ search: { state: 'gathering', bursts: 900, span_s: 300 } }), { min_bursts: 1000, min_span_s: 600 }), 'Collecting replies, 50%')
   assert.equal(searchWord(code()), '—')
 })
 

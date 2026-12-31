@@ -17,7 +17,8 @@ import (
 // searched every famSettledInterval; any other is due every famInterval and
 // goes first. After each piece of work the search idles in proportion to the
 // work, by a factor that follows how much CPU the machine has free, so a
-// faster or idler machine searches more often.
+// faster or idler machine searches more often. It does not idle in the first
+// round, so that a new installation finds its first radars soon.
 
 const (
 	famSettledInterval = 3 * time.Hour
@@ -28,6 +29,8 @@ const (
 	// Idle factors either side: the search uses 1/(1+factor) of a core.
 	searchMinIdleFactor = 1.0
 	searchMaxIdleFactor = 19.0
+	// The first round (see firstRound) does not idle while this much is free.
+	searchFirstMinFree = 0.25
 )
 
 // knownRadars is what the backend has on a code: its confirmed radars'
@@ -103,6 +106,20 @@ func (s *familyShadow) settleLocked(iid uint8, found []float64, now time.Time) {
 	if state := s.iids[iid]; state != nil {
 		state.nextDue, state.settledOn = now.Add(famSettledInterval), slices.Clone(found)
 	}
+}
+
+// firstRound says whether the next piece of work is the first search of a code
+// without a confirmed radar, or a fit that search asked for.
+func (s *familyShadow) firstRound(now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) > 0 {
+		iid := s.queue[0].iid
+		state := s.iids[iid]
+		return state != nil && state.searches <= 1 && len(s.known[iid].periods) == 0
+	}
+	iid, state := s.nextDueLocked(now)
+	return state != nil && state.searches == 0 && len(s.known[iid].periods) == 0
 }
 
 // hostCPU reads how much of the machine's CPU was idle between two readings.

@@ -1,6 +1,7 @@
 import { COLUMNS } from '../utils/radarTable'
 import { formatAgo } from '../utils/format'
 import { radarPeriod } from '../utils/radarList'
+import { FITS_NEEDED } from '../utils/radarProgress'
 import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarTable.module.css'
@@ -40,7 +41,7 @@ export default function RadarTable({ rows, openId, sort, onSort, onOpen, now }) 
                   <button type="button" {...rowButton(radar.id)} id={rowId(radar.id)} aria-current={open ? 'true' : undefined} disabled={radar.id == null}>
                     <strong>{label}</strong>{name && <span className={styles.name}> {name}</span>}
                   </button>
-                  {!radar.confirmed && <span className={styles.possible}>Possible</span>}
+                  {!radar.confirmed && <span className={styles.possible}>Possible{radar.fits < FITS_NEEDED && `, ${radar.fits} of ${FITS_NEEDED} fits`}</span>}
                 </td>
                 <td>{from ? from.short : '—'}</td>
                 <td style={{ color: TONES[sync.tone] }}>{sync.text}</td>

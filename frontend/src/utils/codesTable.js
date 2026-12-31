@@ -1,4 +1,5 @@
 import { describeSync, radarLabel } from './radarList.js'
+import { collected } from './radarProgress.js'
 
 // The codes table: what each code hears, which radars it has, and each radar's own sync.
 // A code has no place or sync of its own; its radars have.
@@ -74,11 +75,19 @@ function duration(seconds) {
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
 }
 
-// Where the search stands on a code, in a few words; describeSearch has the detail.
-export function searchWord(code) {
+// Where the search stands on a code, in a few words; describeSearch has the detail. overall as there.
+export function searchWord(code, overall) {
   if (!code.search) return '—'
-  if (code.search.state === 'gathering') return 'Waiting for traffic'
-  return BUSY.has(code.search.state) ? 'Searching' : 'Up to date'
+  switch (code.search.state) {
+    case 'gathering': {
+      const share = collected(code.search, overall)
+      return share == null ? 'Collecting replies' : `Collecting replies, ${Math.floor(100 * share)}%`
+    }
+    case 'due': return 'Waiting its turn'
+    case 'searching':
+    case 'fitting': return 'Searching now'
+    default: return 'Up to date'
+  }
 }
 
 // Where the radar search stands on a code: gathering bursts, queued, searching,
