@@ -17,8 +17,8 @@ import (
 // does without. It runs ahead of the next ordinary search, on quiet
 // codes only, and reports only radars the ordinary fits have not placed lately.
 //
-// RADAR_CORE_SITE_FIT_LONG: "1" on, "log" fits and logs but reports nothing,
-// anything else off.
+// RADAR_CORE_SITE_FIT_LONG: "0" off, "log" fits and logs but reports
+// nothing, anything else on.
 
 const (
 	// Scored on separate windows of 14 recordings (23 Dec 2026): windows of 1, 2
@@ -49,12 +49,12 @@ const (
 
 func parseLongFitMode(v string) longFitMode {
 	switch v {
-	case "1":
-		return longFitOn
+	case "0":
+		return longFitOff
 	case "log":
 		return longFitLog
 	}
-	return longFitOff
+	return longFitOn
 }
 
 // placedRadar is a radar an ordinary fit placed, and when.

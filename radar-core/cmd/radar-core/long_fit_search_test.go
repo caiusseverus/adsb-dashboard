@@ -165,12 +165,12 @@ func TestLongFitsOnOneCodeAreSpacedOut(t *testing.T) {
 	}
 }
 
-func TestLongFitsAreOffUnlessAskedForAndLogOnlyInLogMode(t *testing.T) {
-	for mode, logs := range map[string]int{"": 0, "0": 0, "yes": 0, "log": 1} {
+func TestLongFitsAreOnUnlessSwitchedOffAndLogOnlyInLogMode(t *testing.T) {
+	for mode, want := range map[string]struct{ sent, logs int }{"": {1, 1}, "1": {1, 1}, "0": {0, 0}, "log": {0, 1}} {
 		b := newLongBench(t, mode)
 		b.hold(7, quietBursts(1, longLat, longLon, b.base, 7200, 4))
 		b.step(b.base.Add(2 * time.Hour))
-		if log := b.logged(t); len(b.sent) != 0 || len(log) != logs || logs == 1 && (log[0].Reported || !log[0].Usable) {
+		if log := b.logged(t); len(b.sent) != want.sent || len(log) != want.logs || want.logs == 1 && (log[0].Reported != (want.sent == 1) || !log[0].Usable) {
 			t.Errorf("mode %q: sent %d, logged %+v", mode, len(b.sent), log)
 		}
 	}

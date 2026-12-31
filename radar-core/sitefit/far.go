@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// Far search (experiment, off unless FarSearch is set; see
+// Far search (runs when FarSearch is set, as the worker does by default; see
 // .docs/development/far_radars_mirror_2026-12-15.md).
 //
 // A clockwise radar far beyond the traffic sees the aircraft over a narrow

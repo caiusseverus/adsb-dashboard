@@ -281,8 +281,8 @@ LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip
 # Work out where radars are from their pulses, and record it. Which places are used: radar/tracks.py, take_pulse_place.
 RECORD_RADAR_PLACES: bool = _bool("RECORD_RADAR_PLACES", True)
 
-# The same from aircraft that answer one pulse, which needs no repeating sequence. On trial.
-RECORD_PAIR_PLACES: bool = _bool("RECORD_PAIR_PLACES", False)
+# The same from aircraft that answer one pulse, which needs no repeating sequence.
+RECORD_PAIR_PLACES: bool = _bool("RECORD_PAIR_PLACES", True)
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.
 # When the median queue depth over a 6-cycle window exceeds a threshold the

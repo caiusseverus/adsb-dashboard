@@ -2141,7 +2141,7 @@ def _refresh_pulse_places() -> None:
     if receiver and config.RECORD_PAIR_PLACES:
         try:
             shared = stats_db.radar_pair_places(receiver)
-        except Exception:                # on trial: it must not keep the places by sequence from being read
+        except Exception:                # it must not keep the places by sequence from being read
             log.exception("The places by shared pulses could not be worked out")
             shared = None if receiver == before else {}
     with radar_api.pulse_places_lock:  # Settings must not turn the switch between reading and using it

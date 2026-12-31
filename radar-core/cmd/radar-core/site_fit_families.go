@@ -13,10 +13,9 @@ package main
 // RADAR_CORE_SITE_FIT_FAMILIES is "0"; RADAR_CORE_SITE_FIT_PATH, if set, names a
 // local log of every search and fit, as "family" records. CPU is bounded by
 // running one fit at a time and idling in proportion to the time it took.
-// RADAR_CORE_SITE_FIT_FAR=1 tries the far search where a fit turns
-// anticlockwise (experiment, see sitefit/far.go).
-// RADAR_CORE_SITE_FIT_LONG adds a second search of quiet codes, see
-// long_fit_search.go.
+// Where a fit turns anticlockwise it tries the far search (sitefit/far.go),
+// unless RADAR_CORE_SITE_FIT_FAR is "0". It also searches quiet codes a second
+// way (long_fit_search.go), unless RADAR_CORE_SITE_FIT_LONG is "0".
 
 import (
 	"cmp"
@@ -306,7 +305,7 @@ type discoveryRecord struct {
 // optional log.
 func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 	search := enabled != "0"
-	sitefit.FarSearch = os.Getenv("RADAR_CORE_SITE_FIT_FAR") == "1"
+	sitefit.FarSearch = os.Getenv("RADAR_CORE_SITE_FIT_FAR") != "0"
 	if !search {
 		if sorter == nil {
 			return nil

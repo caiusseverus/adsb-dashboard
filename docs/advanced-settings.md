@@ -65,16 +65,16 @@ The Status page lists lines that have no effect.
 | `RADAR_CORE_SOCKET` | /run/adsb/radar-core.sock | Its socket. |
 | `LOCALISE_OBSERVATION_SOCKET` | beside the one above | Socket for aircraft location. |
 | `RECORD_RADAR_PLACES` | true | Work out where radars are from their pulses while aircraft location is on. They are shown on the Radar page, and used for radars without a pin unless that is switched off in Settings. |
-| `RECORD_PAIR_PLACES` | false | On trial. Also work out where radars are from aircraft that answer the same pulse. This needs no repeating pulses, but at least three radars and a few hours of busy traffic. Shown and used as the places above, for radars that have none of those. |
+| `RECORD_PAIR_PLACES` | true | Also work out where radars are from aircraft that answer the same pulse. This needs no repeating pulses, but at least three radars and a few hours of busy traffic. Shown and used as the places above, for radars that have none of those. |
 | `RADAR_CORE_STARTUP_TIMEOUT_S` | 15.0 | Seconds to wait for it at the start. |
 | `RADAR_CORE_CONNECT_TIMEOUT_S` | 5.0 | Seconds to wait for a connection. |
 | `RADAR_CORE_RECONNECT_DELAY_S` | 2.0 | Seconds before it connects again. |
-| `RADAR_CORE_SYNC_MODE` | reference | How radar timing is followed. |
+| `RADAR_CORE_SYNC_MODE` | disciplined | How radar timing is followed. `reference` is the older method. |
 | `RADAR_CORE_PULSE_SORTING` | on | Tell radars with the same code apart by their pulses. |
 | `RADAR_CORE_SITE_FIT_FAMILIES` | on | Search for radars. |
 | `RADAR_CORE_SITE_FIT_PATH` | empty | Write the search results to this file. |
-| `RADAR_CORE_SITE_FIT_FAR` | off | Trial: search further away. |
-| `RADAR_CORE_SITE_FIT_LONG` | off | Trial: search longer stretches of quiet codes. |
+| `RADAR_CORE_SITE_FIT_FAR` | on | Also search for radars further away. |
+| `RADAR_CORE_SITE_FIT_LONG` | on | Also search longer stretches of quiet codes. |
 
 ## Fault finding
 

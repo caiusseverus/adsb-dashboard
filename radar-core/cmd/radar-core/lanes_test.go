@@ -276,6 +276,7 @@ func TestEachLanesFramesGoOutTaggedWithItsRadar(t *testing.T) {
 }
 
 func TestANotUsableSyncSaysWhy(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "reference") // it loses the lane's sync, which only this mode reports
 	e := playTwoRadars(t, 300, true)
 	conn := &captureConn{}
 	e.writer.SetConn(conn)

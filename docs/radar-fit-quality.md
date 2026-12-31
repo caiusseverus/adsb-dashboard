@@ -64,10 +64,10 @@ code may never give that, above all where radars tell aircraft to stop
 answering the all-call. `RADAR_CORE_SITE_FIT_LONG` adds a second search that
 ties a code's bursts together over about 40 turns instead:
 
-- unset or `0`: off (default).
+- `0`: off.
 - `log`: fits and writes `"kind":"long"` records to the
   `RADAR_CORE_SITE_FIT_PATH` log, but reports no radar.
-- `1`: on.
+- unset or anything else: on.
 
 It runs ahead of the next ordinary search, at most once an hour a code, on codes with under 2,000 bursts in 30 minutes, an hour of listening and
 150 bursts of two or more replies. A fit is usable when at least 85% of the

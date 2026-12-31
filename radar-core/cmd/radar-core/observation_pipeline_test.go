@@ -80,6 +80,7 @@ func TestObservationPairedReplay(t *testing.T) {
 }
 
 func TestObservationSnapshotAndReset(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "reference") // it sets the lane's sync by hand
 	e := newEngine()
 	defer e.writer.Close()
 	stream := newObservationStream()

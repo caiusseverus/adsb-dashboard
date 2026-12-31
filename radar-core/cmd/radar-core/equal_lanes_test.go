@@ -261,6 +261,13 @@ func TestEqualLanesSeedOnlyBurstsWithAPosition(t *testing.T) {
 }
 
 func TestEachBurstSaysHowItWasRoutedAndItsMissPerLane(t *testing.T) {
+	for _, mode := range []string{"reference", "disciplined"} {
+		t.Run(mode, func(t *testing.T) { eachBurstSaysHowItWasRouted(t, mode) })
+	}
+}
+
+func eachBurstSaysHowItWasRouted(t *testing.T, mode string) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", mode)
 	// Stage 4b-1: BURST_FIRED says which radar's lane took a burst and how far
 	// the aircraft was from that lane's beam, judged before the burst updated
 	// it; the backend cannot rebuild that from the latest RADAR_SYNC.
@@ -276,7 +283,7 @@ func TestEachBurstSaysHowItWasRoutedAndItsMissPerLane(t *testing.T) {
 	bearing := bearingDeg(laneMain.lat, laneMain.lon, lat, lon)
 	// The arrival at which radar 1's beam points at the aircraft, a little
 	// after the last burst played, then 4° later.
-	turn := math.Ceil((float64(rcclock.Now().UnixNano())/1e3-epochUS)/(periodS*1e6)) + 1
+	turn := math.Ceil((lastArrivalUS(e)-epochUS)/(periodS*1e6)) + 1
 	onBeamUS := epochUS + (turn+(bearing-offsetDeg)/360)*periodS*1e6
 	for _, c := range []struct{ arrivalUS, wantDeg float64 }{{onBeamUS, 0}, {onBeamUS + 4.0/360*periodS*1e6, -4}} {
 		e.burstMu.Lock()

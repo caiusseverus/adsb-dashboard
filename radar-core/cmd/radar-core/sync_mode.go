@@ -4,9 +4,9 @@ package main
 // RADAR_SYNC (owner, 20 Dec 2026; plan in
 // .docs/development/disciplined_mode_plan_2026-12-20.md):
 //
-//   - reference (default): each lane's sync (iid.IIDState), as since 15 Dec. The
+//   - reference: each lane's sync (iid.IIDState), as since 15 Dec. The
 //     disciplined model runs beside it in shadow on pulse-sorted and sole bursts.
-//   - disciplined: each lane's disciplined model (disciplined.go). Routing asks
+//   - disciplined (default since 31 Dec 2026): each lane's disciplined model (disciplined.go). Routing asks
 //     its usableAt() and its beam; it learns from every burst its lane is given;
 //     RADAR_SYNC carries its phase. The lane's sync still runs beside it: the
 //     model can start from it, and the minute scores compare the two.
@@ -31,10 +31,10 @@ const (
 )
 
 func parseSyncMode(value string) syncMode {
-	if strings.EqualFold(strings.TrimSpace(value), "disciplined") {
-		return syncDisciplined
+	if strings.EqualFold(strings.TrimSpace(value), "reference") {
+		return syncReference
 	}
-	return syncReference
+	return syncDisciplined
 }
 
 func (m syncMode) String() string {

@@ -7,15 +7,27 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
 )
 
-func TestTheSyncModeIsReferenceUnlessDisciplinedIsAsked(t *testing.T) {
+func TestTheSyncModeIsDisciplinedUnlessReferenceIsAsked(t *testing.T) {
 	for value, want := range map[string]syncMode{
-		"": syncReference, "reference": syncReference, "nonsense": syncReference,
+		"": syncDisciplined, "reference": syncReference, " Reference ": syncReference, "nonsense": syncDisciplined,
 		"disciplined": syncDisciplined, " Disciplined ": syncDisciplined,
 	} {
 		if got := parseSyncMode(value); got != want {
 			t.Fatalf("%q: %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestTheFarSearchRunsUnlessSwitchedOff(t *testing.T) {
+	before := sitefit.FarSearch
+	t.Cleanup(func() { sitefit.FarSearch = before })
+	for value, want := range map[string]bool{"": true, "1": true, "0": false} {
+		t.Setenv("RADAR_CORE_SITE_FIT_FAR", value)
+		if newFamilyShadow("", "1", nil); sitefit.FarSearch != want {
+			t.Errorf("%q: far search %v, want %v", value, sitefit.FarSearch, want)
 		}
 	}
 }
@@ -76,6 +88,7 @@ func TestTheDisciplinedModeSyncsBothRadarsOnASharedCodeWithoutPatterns(t *testin
 }
 
 func TestTheReferenceModeSendsTheLaneSyncAsBefore(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "reference")
 	e := playRadars(t, 900, true, false)
 	e.burstMu.Lock()
 	defer e.burstMu.Unlock()
