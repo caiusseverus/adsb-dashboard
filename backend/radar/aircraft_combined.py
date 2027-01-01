@@ -3,7 +3,7 @@
 Few bearings, one distance, bursts of a radar we cannot name, individual replies that only say when some beam
 passed, a place from a minute ago: each says too little alone. Here each gives every cell of a map a score, how much
 better it fits an aircraft there than chance does, and the scores add up. From the best cell one fit takes all that
-agrees with it, with the aircraft's movement.
+agrees with it, with the aircraft's movement. The map is most of the work: where the native library has it, C does it.
 
 Such a place is always rough. Nothing learns from it, and no track is built on it, so an error in one goes no further.
 """
@@ -16,7 +16,8 @@ from functools import lru_cache
 
 import numpy as np
 
-from .aircraft_clusters import LATE_DEG, SURE, Asking
+from . import combined_native
+from .aircraft_clusters import ASKS, HALF_DEG, HITS, LATE_DEG, SURE, Asking
 from .aircraft_ranging import USUAL_HEIGHT_KM, azimuth, ecef, wrap
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, FASTEST_M_S, KM_PER_DEG, PATH_FITTED_KM, PATH_KM, ROUGH_KM,
                               WINDOW_US, Fix, _ellipse, _new_hints, _per_turn, places)
@@ -25,7 +26,7 @@ CELL_KM, MAP_KM = 3.0, 300.0
 RADAR_KM = 400.0          # a radar further off than this is not taken to ask
 BEYOND_KM = 40.0          # past the horizon: for the antennas' own height
 MARGIN_KM = 30.0          # and for a radar that did measure something
-SITES_KEPT = 150          # each takes 0.4 MB
+SITES_KEPT = 150          # each takes 0.2 MB
 FEWEST_CLUSTERS = 3
 FEWEST_ASKED = 3          # where nothing else is known, radars that agree: two lines cross somewhere, whoever asked
 FIRST_CELLS = 500         # the most likely ones, looked at first
@@ -61,7 +62,8 @@ _quarters = np.arange(0, 1440, 4)
 class CombinedFit:
     """place() is for the solving thread alone."""
 
-    def __init__(self, receiver: tuple[float, float]):
+    def __init__(self, receiver: tuple[float, float], native: bool = True):
+        self._native = native and combined_native.available
         self._receiver = receiver
         self._receiver_xyz = ecef(*receiver, 0.05)
         self._per_lon = KM_PER_DEG * math.cos(math.radians(receiver[0]))
@@ -110,23 +112,12 @@ class CombinedFit:
         asking = self._asking(times, beams, bearings, paths, since_us, until_us)
         if not (asking or bearings or paths or hints):
             return None
-        score = np.zeros(n, np.float32)
-        self._add_measured(score, bearings, paths, hints, radars, height, radar_reach + MARGIN_KM)
         track = earlier and earlier.at(middle)
-        if track:
-            score += self._track(track, earlier.confirmed, n, reach)
-        if asking:
-            score = self._add_asking(score, asking, radar_reach)
-
-        # Far away many cells score the same: the middle one, so that its neighbours do not count as another place.
-        same = np.flatnonzero(score == score.max())
-        best = int(same[np.hypot(self._x[same] - self._x[same].mean(), self._y[same] - self._y[same].mean()).argmin()])
-        x, y = float(self._x[best]), float(self._y[best])
-        others = score[np.hypot(self._x[:n] - x, self._y[:n] - y) > RIVAL_KM]
-        lead = float(score[best] - others.max()) if len(others) else 0.0
+        known = bearings, paths, hints, radars, height, radar_reach, track and (track, earlier.confirmed, reach), asking
+        best, lead, asked = self._native and self._best_native(n, *known) or self._best(n, *known)
         if lead < LEAD:
             return None
-        asked = self._asked(best, asking, radar_reach) if asking else []
+        x, y = float(self._x[best]), float(self._y[best])
         fix, here = self._refine(x, y, until_us, asked, bearings, paths, hints, radars, track, height,
                                  height_km is None)
         if fix is None:
@@ -143,6 +134,56 @@ class CombinedFit:
 
     # -- the map
 
+    def _best(self, n, bearings, paths, hints, radars, height, reach, track, asking):
+        """The best of the first n cells, its lead over all further than RIVAL_KM from it, and who asked there."""
+        score = np.zeros(n, np.float32)
+        self._add_measured(score, bearings, paths, hints, radars, height, reach + MARGIN_KM)
+        if track:
+            (x, y), spread, wrong, peak = self._track(*track)
+            off = np.stack([self._x[:n] - x, self._y[:n] - y])
+            score += np.log(wrong + peak * np.exp(-0.5 * (off * np.linalg.solve(spread, off)).sum(0)))
+        if asking:
+            asking = Asking(*asking)
+            score = self._add_asking(score, asking, reach)
+        # Far away many cells score the same: the middle one, so that its neighbours do not count as another place.
+        same = np.flatnonzero(score == score.max())
+        best = int(same[np.hypot(self._x[same] - self._x[same].mean(), self._y[same] - self._y[same].mean()).argmin()])
+        others = score[np.hypot(self._x[:n] - self._x[best], self._y[:n] - self._y[best]) > RIVAL_KM]
+        lead = float(score[best] - others.max()) if len(others) else 0.0
+        return best, lead, self._asked(best, asking, reach) if asking and lead >= LEAD else []
+
+    def _best_native(self, n, bearings, paths, hints, radars, height, reach, track, asking):
+        """The same by the native library, or None if it could not."""
+        known = combined_native.Known(self._site)
+        count, count_paths = _count(bearings, radars), _count(paths, radars)
+        for b in bearings:
+            known.add_direction(b.radar_id, radars[b.radar_id], b.deg, _log_by_quarter(BEARING_DEG, WRONG),
+                                1 / math.sqrt(count[b.radar_id]))
+        for p in paths:
+            share = 1 / math.sqrt(count_paths[p.radar_id])
+            if p.radar_id not in count:
+                known.add_direction(p.radar_id, radars[p.radar_id], p.beam_deg, _log_by_quarter(BEAM_ONLY_DEG, WRONG), share)
+            known.add_path(radars[p.radar_id], p.km, share)
+        for h in hints:
+            if len(h.options) == 1:
+                (radar_id, deg), = h.options
+                known.add_direction(radar_id, radars[radar_id], deg, _log_by_quarter(h.usual_deg, 1 - KNOWN))
+            else:
+                known.add_either([(radars[i], deg, _by_quarter(h.usual_deg)) for i, deg in h.options])
+        if track:
+            known.add_track(*(t := self._track(*track))[0], *t[1:])
+        times, beams, since_us, until_us = asking or (np.empty(0), [], 0.0, 1.0)
+        known.add_askers(beams, times)
+        found = known.best((self._far, self._x, self._y), n, dict(
+            wrong=WRONG, path_peak=(1 - WRONG) * PATHS_KM / (math.sqrt(math.tau) * 2 * BLUR_KM), path_usual=2 * BLUR_KM,
+            known=KNOWN, clear_lead=CLEAR_LEAD, rival_km=RIVAL_KM, half_deg=HALF_DEG, late_deg=LATE_DEG, asks=ASKS,
+            hits=HITS, first_cells=FIRST_CELLS),
+            reach=reach + MARGIN_KM, asker_reach=reach, height_km=height, since_us=since_us, until_us=until_us)
+        if found is None:
+            return None
+        best, lead, scores, whose = found
+        return best, lead, [(b, times[whose == i]) for i, b in enumerate(beams) if scores[i] > SURE]
+
     def _latlon(self, x, y):
         return self._receiver[0] + y / KM_PER_DEG, wrap(self._receiver[1] + x / self._per_lon)
 
@@ -158,11 +199,12 @@ class CombinedFit:
             distance = np.hypot(self._x - x, self._y - y)
             towards = np.rint(azimuth(*key, *self._latlon(self._x, self._y))).astype(np.intp) % 360
             steps = 2 * np.log2(np.maximum(distance, _NEAREST_KM) / _NEAREST_KM)
-            self._sites[key] = (np.minimum(steps.astype(np.intp), _CLASSES - 1) * 360 + towards, distance.astype(np.float32))
+            self._sites[key] = ((np.minimum(steps.astype(np.intp), _CLASSES - 1) * 360 + towards)
+                                .astype(np.uint16), distance.astype(np.float32))
         return self._sites[key]
 
-    def _asking(self, times, beams, bearings, paths, since_us, until_us) -> Asking | None:
-        """The radars that measured nothing themselves."""
+    def _asking(self, times, beams, bearings, paths, since_us, until_us) -> tuple | None:
+        """What Asking takes, for the radars that measured nothing themselves."""
         if bearings and len(times):
             known = np.array([b.us for b in bearings])
             times = times[np.abs(times[:, None] - known).min(1) > SAME_US]
@@ -170,7 +212,7 @@ class CombinedFit:
         beams = [b for b in beams if b.radar_id not in measured]
         if len(times) < FEWEST_CLUSTERS or not beams:
             return None
-        return Asking(times, beams, since_us, until_us)
+        return times, beams, since_us, until_us
 
     def _seen_from(self, asking: Asking, cells, reach):
         """Each cell's direction from each radar, and whether it is within reach."""
@@ -203,11 +245,11 @@ class CombinedFit:
         n, tables = len(score), defaultdict(lambda: np.zeros((_CLASSES, 360), np.float32))
         count, count_paths = _count(bearings, radars), _count(paths, radars)
         for b in bearings:
-            tables[b.radar_id] += np.log(WRONG + (1 - WRONG) * _pointing(b.deg, BEARING_DEG)) / math.sqrt(count[b.radar_id])
+            tables[b.radar_id] += _turned(_log_by_quarter(BEARING_DEG, WRONG), b.deg) / math.sqrt(count[b.radar_id])
         for p in paths:
             share = 1 / math.sqrt(count_paths[p.radar_id])
             if p.radar_id not in count:
-                tables[p.radar_id] += np.log(WRONG + (1 - WRONG) * _pointing(p.beam_deg, BEAM_ONLY_DEG)) * share
+                tables[p.radar_id] += _turned(_log_by_quarter(BEAM_ONLY_DEG, WRONG), p.beam_deg) * share
             _, distance = self._site(radars[p.radar_id])
             miss = np.hypot(distance[:n], height) + np.hypot(self._far[:n], height) - np.float32(p.km)
             usual = 2 * BLUR_KM
@@ -217,7 +259,7 @@ class CombinedFit:
         for h in hints:
             if len(h.options) == 1:
                 (radar_id, deg), = h.options
-                tables[radar_id] += np.log(1 - KNOWN + KNOWN * _pointing(deg, h.usual_deg))
+                tables[radar_id] += _turned(_log_by_quarter(h.usual_deg, 1 - KNOWN), deg)
             else:
                 several[tuple(i for i, _ in h.options)].append(h)
         for radar_id, table in tables.items():
@@ -232,16 +274,14 @@ class CombinedFit:
             for h in same:
                 one = np.zeros(n, np.float32)
                 for (bins, _), within, (_, deg) in zip(sites, near, h.options):
-                    one += _over(_pointing(deg, h.usual_deg), bins[:n]) * within
+                    one += _over(_turned(_by_quarter(h.usual_deg), deg), bins[:n]) * within
                 score += np.log(1 - KNOWN + KNOWN / math.sqrt(len(ids)) * one)
 
-    def _track(self, track, confirmed: bool, n: int, reach: float):
+    def _track(self, track, confirmed: bool, reach: float):
+        """Its place, how far it may be off, the share of tracks that are wrong, and the score of its very place."""
         wrong = WRONG_TRACK if confirmed else WRONG_START
         spread = track.spread[:2, :2] + 2 * np.eye(2)
-        x, y = self._xy(track.lat, track.lon)
-        off = np.stack([self._x[:n] - x, self._y[:n] - y])
-        chance = reach ** 2 / 2 / math.sqrt(np.linalg.det(spread))
-        return np.log(wrong + (1 - wrong) * chance * np.exp(-0.5 * (off * np.linalg.solve(spread, off)).sum(0)))
+        return self._xy(track.lat, track.lon), spread, wrong, (1 - wrong) * reach ** 2 / 2 / math.sqrt(np.linalg.det(spread))
 
     # -- the fit
 
@@ -385,9 +425,15 @@ def _by_quarter(usual: float) -> np.ndarray:
     return (np.exp(-0.5 * wrap(np.arange(1440) / 4) ** 2 / size) * 360 / np.sqrt(math.tau * size)).astype(np.float32)
 
 
-def _pointing(deg: float, usual: float) -> np.ndarray:
+@lru_cache
+def _log_by_quarter(usual: float, wrong: float) -> np.ndarray:
+    """What such a direction adds to the score, if this share of them is not what it seems."""
+    return np.log(wrong + (1 - wrong) * _by_quarter(usual))
+
+
+def _turned(by_quarter: np.ndarray, deg: float) -> np.ndarray:
     """The same per distance and whole degree from the radar, for this direction."""
-    return _by_quarter(usual).take((_quarters - round(deg * 4)) % 1440, axis=1)
+    return by_quarter.take((_quarters - round(deg * 4)) % 1440, axis=1)
 
 
 def _over(table, bins) -> np.ndarray:

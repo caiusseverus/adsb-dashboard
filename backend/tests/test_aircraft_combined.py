@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from radar import aircraft_combined
+from radar import aircraft_combined, combined_native
 from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, Asking, ReplyClusters, one_per_radar
 from radar.aircraft_combined import CLEAR_LEAD, LEAD, CombinedFit
 from radar.aircraft_ranging import Path, azimuth, ecef
@@ -17,6 +17,16 @@ START, UNTIL = 1e9, 1e9 + 30e6
 RADARS = [((52.4, 0.6), 4.0), ((51.0, -1.5), 5.02), ((50.6, 2.4), 6.01), ((52.1, -0.4), 4.51), ((51.2, 1.4), 7.98),
           ((53.0, -0.9), 5.51)]
 PLACE, HEIGHT = (51.9, -0.6), 3.0
+
+
+@pytest.fixture(autouse=True, params=["native", "python"])
+def library(request, monkeypatch):
+    """Everything here holds for both: the map in C, and the Python it must equal."""
+    if request.param == "python":
+        monkeypatch.setattr(combined_native, "available", False)
+    elif not combined_native.available:
+        pytest.skip("libdecode.so unavailable or older")
+    return request.param
 
 
 def beams(radars=RADARS, turned=lambda i: 0.0):
@@ -435,3 +445,44 @@ def test_a_place_across_the_date_line():
         clusters.fit = CombinedFit(place(RX))
         fix = clusters.place(1, UNTIL, beams(there), HEIGHT)
         assert km(fix, place(PLACE)) < 1 and -180 <= fix.lon < 180
+
+
+def test_the_native_map_gives_the_same_as_python(library):
+    """Any mix of what may be known, near and far, high and low."""
+    if library != "native":
+        pytest.skip("compares both itself")
+    chance = np.random.default_rng(7)
+    native, python = CombinedFit(RX), CombinedFit(RX, native=False)
+    seen, leads, asked_any, by_c = [], 0, 0, native._best_native
+    def both(n, *known):
+        a, b = (fit_best(n, *known) for fit_best in (by_c, python._best))
+        assert a[0] == b[0] and (a[1] == pytest.approx(b[1], abs=2e-4) or min(a[1], b[1]) > CLEAR_LEAD)
+        if b[1] >= LEAD:
+            assert [(r.radar_id, t.tolist()) for r, t in a[2]] == [(r.radar_id, t.tolist()) for r, t in b[2]]
+        seen.append(known)
+        nonlocal leads, asked_any
+        leads += b[1] >= LEAD
+        asked_any += bool(b[2])
+        return b
+    native._best_native = both
+    for turn in range(60):
+        place = PLACE[0] + chance.uniform(-1.5, 1), PLACE[1] + chance.uniform(-2, 2)
+        some = lambda most: chance.integers(0, most + 1)
+        ids = lambda n: tuple(int(i) for i in chance.permutation(6)[:n] + 1)
+        asking = set(ids(some(6)))
+        times = np.array(passes(place, asking=asking)[::2] if asking else []) + 4e3
+        times = np.sort(np.concatenate([times, chance.uniform(START, UNTIL, some(8))]))
+        native.place(turn, UNTIL, [None, 0.3, 3.0, 11.0][turn % 4], times, one_per_radar(beams(), UNTIL),
+                     [bearing(*ids(1), 3 * i, place, chance.normal()) for i in range(some(3))],
+                     [path(*ids(1), 3 * i, place, chance.normal()) for i in range(some(3))], SITES,
+                     [hint(ids(1 + some(3)), 2 * i, place) for i in range(some(5))],
+                     [None, track(place), track(place, confirmed=False)][turn % 3])
+    assert len(seen) > 50 and leads > 15 and asked_any > 10
+    assert all(any(known[i] for known in seen) for i in (0, 1, 2, 6, 7))
+
+
+def test_without_the_library_or_memory_python_does_it(monkeypatch, caplog):
+    monkeypatch.setenv("LIBDECODE_PATH", "/nowhere/libdecode.so")
+    assert combined_native._load() is None and "runs in Python" in caplog.text
+    monkeypatch.setattr(combined_native.Known, "best", lambda *a, **k: None)
+    assert km(heard(passes(PLACE)).place(1, UNTIL, beams(), HEIGHT), PLACE) < 1

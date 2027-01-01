@@ -25,7 +25,8 @@ SRCS := decode_api.c \
         comm_b.c     \
         icao_filter.c \
         ais_charset.c \
-        fasthash.c
+        fasthash.c   \
+        combined_map.c
 
 OBJS := $(SRCS:.c=.o)
 
