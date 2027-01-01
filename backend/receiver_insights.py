@@ -11,6 +11,7 @@ import config
 import coverage_days
 import freshness
 import page_queries
+import signal_warnings
 from receiver_raster import _events
 
 router = APIRouter(prefix="/receiver")
@@ -239,6 +240,12 @@ def _reference(db, now: int) -> dict:
 async def reference(response: Response):
     response.headers["Cache-Control"] = "private, max-age=30"
     return await page_queries.run(_at_now, _reference)
+
+
+@router.get("/warnings")
+async def warnings(response: Response):
+    response.headers["Cache-Control"] = "private, max-age=30"
+    return await page_queries.run(_at_now, signal_warnings.find)
 
 
 @lru_cache(maxsize=6)

@@ -58,6 +58,26 @@ The dashboard does not count every message for this. Every 10 seconds it looks a
 - It needs Beast input as the only source of positions. In readsb and hybrid modes, positions come from readsb's file and this is not measured.
 - The records are kept for 30 days. A new installation needs about a day, with a quiet night and a busy period, to show the difference.
 
+## Signal warnings
+
+A warning appears under the summary when something is clearly wrong. Nothing is shown otherwise.
+
+| Warning | Shown when |
+|---|---|
+| Signal levels look wrong | at least half of the messages have the same level, for 10 minutes |
+| Signal levels are missing | at least 10% of messages have no level, for 10 minutes |
+| Signals too strong | over 15% of messages in an hour are above −3 dBFS |
+| Signal weaker than usual | 4 dB or more below usual, for 3 hours |
+| Fewer messages than usual | 25% or more below usual for each aircraft, for 3 hours |
+| Range shorter than usual | 15% or more below usual, for 3 hours |
+
+Usual is the same time of day over the last 14 days, and needs at least 3 days. Messages and range are compared only at times when there are usually 50 or more aircraft.
+
+- After a change to your receiver, add a note. The comparison then starts again, and needs 3 days before the last three warnings can appear.
+- A receiver that sets its own gain can hide a loss of signal. Then only the last two react, and only to large losses.
+- A slow decline over weeks is not noticed, as the usual declines with it.
+- With readsb as the only source, there are no warnings: it does not pass on single messages.
+
 ## Hardware statistics
 
 In Beast mode, turn on **Read receiver figures from readsb** in Settings, under More settings, and check that the paths there can be read on the computer that runs the dashboard. With Docker, add the folders to `docker-compose.yml` as read-only volumes.

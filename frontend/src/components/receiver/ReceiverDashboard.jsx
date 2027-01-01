@@ -6,6 +6,7 @@ import { Timeline, Daily, Diagnostics } from './History'
 import { Coverage, Aircraft } from './Coverage'
 import { Completeness } from './Completeness'
 import { ReceptionByTraffic } from './Reception'
+import { SignalWarnings } from './SignalWarnings'
 import { completeShare } from '../../utils/freshness'
 import s from './Receiver.module.css'
 
@@ -189,6 +190,7 @@ export default function ReceiverDashboard({ snapshot, connected, onSelectIcao })
   const r = connected ? snapshot?.receiver ?? {} : {}
   return <main className={s.main}>
     <Guard name="receiver summary"><Summary r={r} connected={connected} snapshot={snapshot} reference={reference} freshness={freshness} /></Guard>
+    <Guard name="signal warnings"><SignalWarnings /></Guard>
     <Guard name="activity by time of day"><ReceiverRaster readsb={fromReadsb(r)} noise={Boolean(r.stats_enabled)} /></Guard>
     <Guard name="receiver diagnostics"><Health r={r} connected={connected} freshness={freshness} /></Guard>
     <History readsb={fromReadsb(r)} />

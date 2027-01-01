@@ -31,6 +31,9 @@
 .right { margin-left: auto; }
 .healthy { color: #5fdbc0; }
 .warning { color: #f4ba63; }
+.warnings { border-left: 3px solid #f4ba63; padding: 4px 0 4px 14px; }
+.warnings p { margin: 4px 0; color: var(--text); overflow-wrap: anywhere; }
+.warnings .foot { color: var(--text-muted); }
 .foot, .panel > header { justify-content: space-between; }
 .foot, .panel footer { color: var(--text-muted); margin-top: 8px; font-size: 12px; }
 .panel footer { text-align: right; }
