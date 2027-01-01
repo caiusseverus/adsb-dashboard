@@ -61,6 +61,12 @@ def slowed(height_km):
     return 1 + AIR * -np.expm1(-h) / h
 
 
+def slowed_point(height_km: float) -> float:
+    """The same for one height."""
+    h = max(height_km, 0.01) / AIR_KM
+    return 1 + AIR * -math.expm1(-h) / h
+
+
 def azimuth(lat, lon, to_lat, to_lon):
     """Initial great-circle bearing in degrees, -180 to 180. Takes numbers or arrays."""
     a, b, d = np.radians(lat), np.radians(to_lat), np.radians(np.subtract(to_lon, lon))
@@ -91,10 +97,12 @@ def arrivals(event: dict) -> list[float]:
     us = event.get("first_us")
     if not us:
         return []
-    times = [us]
-    for gap in event.get("gaps_us", ()):
+    times, gaps = [us], event.get("gaps_us")
+    if not gaps:
+        return times
+    for gap in gaps:
         times.append(times[-1] + gap)
-    gaps = [math.inf, *event.get("gaps_us", ()), math.inf]
+    gaps = [math.inf, *gaps, math.inf]
     return [t for t, before, after in zip(times, gaps, gaps[1:]) if min(before, after) <= STRAY_US] or times
 
 
@@ -111,6 +119,9 @@ class PositionLog:
             track.append((us, lat, lon, height_km))
         elif us != track[bisect_left(track, (us,))][0]:
             insort(track, (us, lat, lon, height_km))
+
+    def has(self, icao: int) -> bool:
+        return icao in self._tracks
 
     def at(self, icao: int, us: float):
         """(lat, lon, height km) between two reports, or None. Never extrapolates."""
@@ -229,7 +240,7 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
     code = event["code"]
     answered = event["radar_id"] if event.get("usable") else 0
     radars = [r for i, r in beams.items() if r and r[-1].code == code and answered in (0, i)]
-    own = slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
+    own = slowed_point(USUAL_HEIGHT_KM if height_km is None else height_km)
     farthest = hearing_km(height_km)
     out = []
     for us in arrivals(event):
@@ -247,7 +258,7 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
                         azimuth_point(beam.lat, beam.lon, place[0], place[1]) - beam.azimuth(partner_us))) > BEAM_DEG:
                     continue
                 site = ecef_point(beam.lat, beam.lon, 0.05)
-                km = ((math.dist(xyz, site) + math.dist(xyz, receiver_xyz)) * slowed(place[2])
+                km = ((math.dist(xyz, site) + math.dist(xyz, receiver_xyz)) * slowed_point(place[2])
                       + (us - partner_us) * C_KM_PER_US) / own
                 if _can_be(km, site, beam, partner_us, receiver_xyz, farthest):
                     found.setdefault(beam.radar_id, []).append(km)

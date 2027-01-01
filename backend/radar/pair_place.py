@@ -21,6 +21,7 @@ import math
 import time
 from array import array
 from collections import deque
+from itertools import chain
 
 import numpy as np
 
@@ -188,7 +189,10 @@ class PairBlocks:
 
     def add(self, replies) -> None:
         """(received µs, aircraft, lat, lon, height, code) of each reply with a known position, sorted or not by the
-        worker, nearly in order."""
+        worker, in order but for a few from before the last call."""
+        if replies and self._since is not None and replies[-1][0] - self._since < WINDOW_US:
+            self._heard.extend(chain.from_iterable(replies))
+            return
         for reply in replies:
             if self._since is None:
                 self._since = reply[0]

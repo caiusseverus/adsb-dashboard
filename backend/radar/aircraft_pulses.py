@@ -26,7 +26,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, arrivals, beam_at, ecef, ecef_point, slowed
+from .aircraft_ranging import (C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, arrivals, beam_at, ecef, ecef_point,
+                               slowed_point)
 from .pulse_cycle import cycle_from_beat, merge_copies
 
 log = logging.getLogger(__name__)
@@ -155,6 +156,7 @@ class PulseTrain:
 
     def __init__(self, code: int, site: tuple[float, float], cycle_us: float | None = None, slots=()):
         self.code, self.site = code, site
+        self._listed = site, True            # where the radar was listed when last asked, and whether that is here
         self.cycle_us = cycle_us
         # Where in the cycle, how often seen, and at which pulse of all those heard last and first.
         self._slots = sorted([float(phase), int(seen), 0, -math.inf] for phase, seen in slots)
@@ -170,7 +172,11 @@ class PulseTrain:
 
     def of(self, code: int, site: tuple[float, float]) -> bool:
         """Whether it was learnt from the radar where it is listed now."""
-        return self.code == code and math.dist(ecef_point(*self.site, 0), ecef_point(*site, 0)) <= MOVED_KM
+        listed, here = self._listed
+        if site != listed:
+            here = math.dist(ecef_point(*self.site, 0), ecef_point(*site, 0)) <= MOVED_KM
+            self._listed = site, here
+        return here and self.code == code
 
     def stop_clock(self) -> None:
         """The receiver's clock began again: only the sequence still holds."""
@@ -421,15 +427,15 @@ class PulseTrain:
     def _take(self, us: float) -> bool:
         """Fit one pulse into the sequence. False if nothing was established there."""
         self._heard += 1
-        phase = (us - self._start - self._offset(us)) % self.cycle_us
-        reach = min(FIT_MOST_US, 3 * math.sqrt(self._variance(us) + NOISE_US2) + FIT_US)
+        phase, off = (us - self._start - self._offset(us)) % self.cycle_us, self._variance(us)
+        reach = min(FIT_MOST_US, 3 * math.sqrt(off + NOISE_US2) + FIT_US)
         slot, miss = self._nearest(phase)
         if slot is None or abs(miss) > reach:
             if len(self._slots) >= SLOTS:
                 self._slots = [s for s in self._slots if s[1] >= SEEN or self._heard - s[2] < ONCE_KEPT][:SLOTS - 1]
             insort(self._slots, [phase, 1, self._heard, self._heard])
             return False
-        self._follow(us, miss)
+        self._follow(us, miss, off)
         slot[1] += 1
         slot[2] = self._heard
         return self._established(slot)
@@ -442,9 +448,11 @@ class PulseTrain:
     def _nearest(self, phase: float):
         if not self._slots:
             return None, 0.0
-        i, half = bisect_left(self._slots, [phase]), self.cycle_us / 2
-        near = (self._slots[j % len(self._slots)] for j in (i - 1, i))
-        return min(((s, (phase - s[0] + half) % self.cycle_us - half) for s in near), key=lambda m: abs(m[1]))
+        slots, cycle = self._slots, self.cycle_us
+        i, half = bisect_left(slots, [phase]), cycle / 2
+        before, after = slots[i - 1], slots[i if i < len(slots) else 0]
+        late, early = (phase - before[0] + half) % cycle - half, (phase - after[0] + half) % cycle - half
+        return (before, late) if abs(late) <= abs(early) else (after, early)
 
     # -- the clock
 
@@ -456,10 +464,10 @@ class PulseTrain:
         off, both, rate = self._var
         return off + 2 * dt * both + dt * dt * rate + WANDER * dt ** 3 / 3
 
-    def _follow(self, us: float, miss: float) -> None:
+    def _follow(self, us: float, miss: float, off: float) -> None:
+        """off: the variance at us."""
         dt = max(us - self._at, 0.0)
         expected = self._off + self._rate_now * dt
-        off = self._variance(us)
         _, both, rate = self._var
         both += dt * rate + WANDER * dt ** 2 / 2
         rate += WANDER * dt
@@ -479,11 +487,15 @@ class PulseTrain:
 
     def nearest(self, us: float) -> tuple[float | None, float]:
         """The known pulse nearest to one that left at us: its place in the sequence, and how much later us is."""
-        phase, half = (us - self._start - self._offset(us)) % self.cycle_us, self.cycle_us / 2
-        i, n = bisect_left(self._slots, [phase]), len(self._slots)
-        near = [s[0] for j in range(i - 3, i + 3) if (s := self._slots[j % n])[1] >= SEEN] if n else []
-        off, place = min((((phase - p + half) % self.cycle_us - half, p) for p in near),
-                         key=lambda m: abs(m[0]), default=(math.inf, None))
+        slots, cycle = self._slots, self.cycle_us
+        phase, half = (us - self._start - self._offset(us)) % cycle, cycle / 2
+        i, n, place, off = bisect_left(slots, [phase]), len(slots), None, math.inf
+        for j in range(i - 3, i + 3) if n else ():
+            slot = slots[j % n]
+            if slot[1] >= SEEN:
+                late = (phase - slot[0] + half) % cycle - half
+                if abs(late) < abs(off):
+                    place, off = slot[0], late
         return place, off
 
     def trusted(self) -> bool:
@@ -578,7 +590,7 @@ class PulseSequences:
         train = self._trains.get(radar_id)
         if train is None or not train.locked:
             return []
-        speed = C_KM_PER_US / slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
+        speed = C_KM_PER_US / slowed_point(USUAL_HEIGHT_KM if height_km is None else height_km)
         out = []
         for us in arrivals(event):
             beam = beam_at(reports, us) if us not in measured else None

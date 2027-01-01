@@ -450,3 +450,18 @@ def test_a_changed_pulse_replaces_the_old_one():
     moved = np.where(np.arange(len(phases)) % 4 == 0, phases + 400, phases)
     taught(heard(moved, cycle, 480, start=START + math.ceil(700e6 / cycle) * cycle), train)
     assert train.trusted() and len(train.record()["slots"]) == 64
+
+
+def test_a_radar_is_asked_about_again_where_it_is_listed_then():
+    train = PulseTrain(7, (51.0, 0.0))
+    near, far = (51.001, 0.0), (51.01, 0.0)
+    assert [train.of(7, at) for at in ((51.0, 0.0), near, far, far, near)] == [True, True, False, False, True]
+    assert not train.of(8, near)
+
+
+def test_the_nearest_pulse_is_found_across_the_end_of_the_sequence_and_past_strays():
+    train = PulseTrain(7, (51.0, 0.0), 1e6, [(100.0, 9), (5000.0, 9), (5010.0, 1), (999_900.0, 9)])
+    train._start, train._at, train._off, train._rate_now = 0.0, 0.0, 0.0, 0.0
+    assert train.nearest(3e6 + 5009) == (5000.0, 9.0)        # one seen once does not count
+    assert train.nearest(999_990.0) == (999_900.0, 90.0)
+    assert train.nearest(3e6 - 1) == (999_900.0, 99.0) and train.nearest(3e6 + 1) == (100.0, -99.0)

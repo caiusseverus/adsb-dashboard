@@ -368,3 +368,16 @@ def test_radars_that_never_agree_on_whom_to_trust_do_not_tell_of_the_receiver(mo
     offs = iter([0.1, 0.0] * 9)
     monkeypatch.setattr(pair_place, "_receiver_off", lambda radars: (np.array([next(offs), 0.0]), 3))
     assert places(three)[1]["radars"] == 0
+
+
+def test_replies_given_together_end_a_window_where_they_would_one_by_one():
+    rows = [(float(us), 1, 51.0, 0.0, 9.0, 7) for us in range(0, int(3.5 * pair_place.WINDOW_US), 1_700_000)]
+    alone, together = PairBlocks(RX, dict), PairBlocks(RX, dict)
+    for row in rows:
+        alone.add([row])
+    for i in range(0, len(rows), 9):
+        together.add(rows[i:i + 9])
+    together.add([])
+    assert together._since == alone._since and together._heard == alone._heard and len(alone._windows) == 2
+    for (us, by_code, _), (us2, by_code2, _) in zip(alone._windows, together._windows):
+        assert us == us2 and np.array_equal(by_code[7], by_code2[7])

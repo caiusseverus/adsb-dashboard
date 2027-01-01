@@ -21,7 +21,7 @@ from collections import deque
 import numpy as np
 
 from .aircraft_pulses import Clock, PulseSequences
-from .aircraft_ranging import C_KM_PER_US, azimuth, ecef, ecef_point, slowed
+from .aircraft_ranging import C_KM_PER_US, azimuth, ecef, ecef_point, slowed_point
 
 log = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ class _Block:
         if site != self.site:                # listed elsewhere since: one block, one place to count from
             at = ecef_point(*place)
             further = math.dist(at, ecef_point(*site, SITE_KM)) - math.dist(at, ecef_point(*self.site, SITE_KM))
-            sent_us += further * slowed(place[2]) / C_KM_PER_US
+            sent_us += further * slowed_point(place[2]) / C_KM_PER_US
         held = self._clock
         if held is None or (held.start, held.cycle_us) != (clock.start, clock.cycle_us) or us - self._window_us > WINDOW_US:
             self._clock = held = clock       # followed no further, so that nothing of its fit enters this one

@@ -29,8 +29,8 @@ from statistics import quantiles
 from .aircraft_clusters import ReplyClusters, one_per_radar
 from .aircraft_combined import CombinedFit
 from .aircraft_pulses import PulseSequences
-from .aircraft_ranging import (C_KM_PER_US, PositionLog, ReplyLog, arrivals, azimuth_point, beam_at, ecef, ecef_point,
-                               path_lengths, slowed, wrap)
+from .aircraft_ranging import (C_KM_PER_US, PositionLog, ReplyLog, arrivals, beam_at, ecef, ecef_point, path_lengths,
+                               slowed_point)
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
                               carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
@@ -56,11 +56,17 @@ NOT_ASKED = {"unlisted", "invalid_burst", "late_or_duplicate"}  # no radar can b
 def asked_by(us: float, place, on_code: list, moved: dict):
     """The Beam of the one radar that pointed at the aircraft then, or None. on_code: the reports of each on its code."""
     found = None
+    lat = math.radians(place[0])
+    sin, cos = math.sin(lat), math.cos(lat)
     for reports in on_code:
         beam = beam_at(reports, us) if us >= moved.get(reports[-1].radar_id, 0) else None
         if beam is None:
             continue
-        off = abs(wrap(azimuth_point(beam.lat, beam.lon, place[0], place[1]) - beam.azimuth(us)))
+        # As azimuth_point(), with the aircraft's part worked out once: every burst without a radar comes here.
+        a, d = math.radians(beam.lat), math.radians(place[1] - beam.lon)
+        across = math.cos(d) * cos
+        towards = math.degrees(math.atan2(math.sin(d) * cos, math.cos(a) * sin - math.sin(a) * across))
+        off = abs((towards - beam.azimuth(us) + 180) % 360 - 180)
         if off <= ALONE_DEG:
             if off > IN_BEAM_DEG or found:
                 return None
@@ -200,33 +206,37 @@ class LocatorCore:
 
     def learn(self) -> None:
         """Teach the pulse sequences what aircraft with a known position heard, up to the time locate looks at."""
-        until, replies = self._newest_us - LAG_US, []
+        until, replies, sites = self._newest_us - LAG_US, [], {}
         moved, on_code = self.store.moved(), {}
         for reports in self.store.beams().values():
             if reports:
                 on_code.setdefault(reports[-1].code, []).append(reports)
         with self._lock:
             stopped, self._clock_stopped = self._clock_stopped, False
-            ready = [e for e in self._unlearnt if e["centroid_us"] <= until]
-            self._unlearnt = [e for e in self._unlearnt if e["centroid_us"] > until]
+            ready, self._unlearnt = self._ready(self._unlearnt, until)
+            to_pair, self._unpaired = self._ready(self._unpaired, until)
+            placed = {id(e): self._placed(e) for e in (to_pair if self.pair_places else ready)}
             for event in ready:
-                if event["icao"] in self.held:
+                known = placed.get(id(event))
+                if known is None:            # from before pairs were collected
+                    known = self._placed(event)
+                if not known:
                     continue
                 if not event["radar_id"]:
                     us, asking = event["centroid_us"], on_code.get(event["code"])
-                    place = self._positions.at(event["icao"], us) if asking else None
+                    place = None
+                    if asking:               # most are of one reply, looked up already
+                        place = known[0][1] if known[0][0] == us else self._positions.at(event["icao"], us)
                     beam = asked_by(us, place, asking, moved) if place else None
                     if beam is None:
                         continue
                     event = {**event, "radar_id": beam.radar_id, "lat": beam.lat, "lon": beam.lon, "period_s": beam.period_s}
                 site = event["lat"], event["lon"]
-                for us in arrivals(event):
-                    place = self._positions.at(event["icao"], us)
-                    if place:
-                        xyz = ecef_point(*place)
-                        km = math.dist(xyz, ecef_point(*site, 0.05)) + math.dist(xyz, self._receiver_xyz)
-                        replies.append((us - km * slowed(place[2]) / C_KM_PER_US, event, site, place, us))
-            pairs = self._to_pair(until) if self.pair_places else []
+                site_xyz = sites.get(site) or sites.setdefault(site, ecef_point(*site, 0.05))
+                for us, place in known:
+                    xyz = ecef_point(*place)
+                    km = math.dist(xyz, site_xyz) + math.dist(xyz, self._receiver_xyz)
+                    replies.append((us - km * slowed_point(place[2]) / C_KM_PER_US, event, site, place, us))
         if stopped:
             self.pulses.stop_clocks()
             if self.pair_places:
@@ -238,15 +248,25 @@ class LocatorCore:
                 ((event["radar_id"], event["code"], site, sent, event["icao"], place, us, event["period_s"])
                  for sent, event, site, place, us in replies), self.pulses))
         if self.pair_places:
-            self._for_places(lambda: self.pair_places.add(pairs))
+            # Every reply, also of bursts the worker left unsorted, as it does those of one: its pulse may be another's.
+            self._for_places(lambda: self.pair_places.add(sorted(
+                (us, e["icao"], *place, e["code"]) for e in to_pair for us, place in placed[id(e)])))
 
-    def _to_pair(self, until: float) -> list[tuple]:
-        """Every reply up to then of aircraft whose position is known, in order: received µs, aircraft, lat, lon, height,
-        code. The worker leaves a burst of one reply unsorted, but its pulse may be another's too. Call with the lock."""
-        ready = [e for e in self._unpaired if e["centroid_us"] <= until]
-        self._unpaired = [e for e in self._unpaired if e["centroid_us"] > until]
-        return sorted((us, e["icao"], *place, e["code"]) for e in ready if e["icao"] not in self.held
-                      for us in arrivals(e) if (place := self._positions.at(e["icao"], us)))
+    @staticmethod
+    def _ready(events: list[dict], until: float) -> tuple[list[dict], list[dict]]:
+        """Those up to then, and those after."""
+        ready, later = [], []
+        for event in events:
+            (ready if event["centroid_us"] <= until else later).append(event)
+        return ready, later
+
+    def _placed(self, event: dict) -> list[tuple]:
+        """When each reply of a burst came and where its aircraft was then: of those whose position is known and may
+        teach. Call with the lock."""
+        icao = event["icao"]
+        if icao in self.held or not self._positions.has(icao):
+            return []
+        return [(us, place) for us in arrivals(event) if (place := self._positions.at(icao, us))]
 
     def place_a_radar(self) -> None:
         if self.radar_places:

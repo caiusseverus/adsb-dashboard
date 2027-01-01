@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, STRAY_US, Path, PositionLog,
-                                    ReplyLog, arrivals, azimuth, beam_at, ecef, path_lengths, slowed)
+                                    ReplyLog, arrivals, azimuth, beam_at, ecef, path_lengths, slowed, slowed_point)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, borne_out, carry, follow, solve, solve_with
 from radar.localise_observations import Beam
 
@@ -302,6 +302,8 @@ def test_air_slows_a_signal_less_the_higher_it_goes():
     # 315 ppm falling to 1/e in 7.35 km, averaged up to 11 km in small steps
     assert slowed(11) - 1 == pytest.approx(315e-6 * np.exp(-np.linspace(0, 11, 100001) / 7.35).mean(), rel=1e-4)
     assert slowed(np.array([1.0, 11.0])).shape == (2,)
+    for height in (-0.2, 0.0, 3.3, 11.0):
+        assert slowed_point(height) == pytest.approx(slowed(height), rel=1e-15)
 
 
 PARTNER = (100, 51.8, -0.2)
