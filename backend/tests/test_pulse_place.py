@@ -145,11 +145,11 @@ def test_a_half_that_tells_nothing_does_not_agree():
 
 def test_the_limits_of_a_block_are_where_they_were_set(four):
     b = four[0]
-    at = lambda km: {**b, "left_us": b["left_us"] * km / pulse_place._weak_km(b)}
-    assert pulse_place._tells(at(0.149)) and not pulse_place._tells(at(0.151))
-    apart_km = lambda km: next(c for d in np.arange(0, 1, 0.001) if pulse_place._halves_km((c := halves_apart(b, d))["equations"]) >= km)
-    assert pulse_place._tells(apart_km(0.397)) and not pulse_place._tells(apart_km(0.402))
-    assert pulse_place._tells({**b, "aircraft": 20, "directions_deg": 40, "in_step": 0.9})
+    at = lambda km: {**b, "left_us": b["left_us"] * km / pulse_place._weak_km([b])[0, 0]}
+    assert pulse_place._tells([at(0.149)])[0] and not pulse_place._tells([at(0.151)])[0]
+    apart_km = lambda km: next(c for d in np.arange(0, 1, 0.001) if pulse_place._halves_km((c := halves_apart(b, d))["equations"][None])[0] >= km)
+    assert pulse_place._tells([apart_km(0.397)])[0] and not pulse_place._tells([apart_km(0.402)])[0]
+    assert pulse_place._tells([{**b, "aircraft": 20, "directions_deg": 40, "in_step": 0.9}])[0]
 
 
 def halves_apart(b, km):
