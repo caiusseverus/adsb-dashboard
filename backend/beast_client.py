@@ -36,6 +36,7 @@ _READ_BYTES = 4096
 # This pause lets a few packets come together, which about halves the load. The time of a message is
 # not affected: it comes from the receiver's own clock.
 _GATHER_S = 0.02
+_RETRY_S = 5.0   # from one try to connect to the next: one that held for longer is made again at once
 
 # Cumulative count of non-0x1A bytes discarded while re-synchronising the frame
 # stream (readsb: stats_current.remote_malformed_beast).  Exposed via /api/debug/perf.
@@ -82,6 +83,7 @@ class BeastClient:
         self._running = True
         self._data_mono = time.monotonic()
         while self._running:
+            began = time.monotonic()
             try:
                 await self._connect_and_read()
             except asyncio.TimeoutError:
@@ -91,7 +93,7 @@ class BeastClient:
             except (ConnectionRefusedError, OSError) as exc:
                 self._tell(str(exc), "Beast connection failed: %s (%s:%s): %s – retrying every 5 s",
                            self._name, self._host, self._port, exc)
-                await asyncio.sleep(5)
+                await asyncio.sleep(max(0.0, began + _RETRY_S - time.monotonic()))
             except Exception as exc:
                 log.error("Unexpected error in Beast client: %s: %s – retrying in 5 s", self._name, exc)
                 await asyncio.sleep(5)

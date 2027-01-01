@@ -298,3 +298,35 @@ def test_small_packets_are_read_together_and_none_is_lost():
     asyncio.run(play())
     assert [frame["timestamp"] for batch in batches for frame in batch] == [12_000 * (i + 1) for i in range(packets)]
     assert len(batches) <= packets / 2
+
+
+def test_a_connection_that_held_is_made_again_at_once_and_one_that_did_not_only_after_a_wait(monkeypatch):
+    import asyncio
+
+    import beast_client
+
+    monkeypatch.setattr(beast_client, "_RETRY_S", 0.4)
+    came, left = [], []
+
+    async def play():
+        loop, done = asyncio.get_running_loop(), asyncio.Event()
+
+        async def drop(_, writer):
+            came.append(loop.time())
+            if len(came) == 1:               # as the Pi's receiver does when its Wi-Fi stalls: after a while, without a word
+                await asyncio.sleep(0.6)
+            left.append(loop.time())
+            writer.close()
+            if len(came) == 4:
+                done.set()
+
+        async with await asyncio.start_server(drop, "127.0.0.1", 0) as server:
+            client = BeastClient("127.0.0.1", server.sockets[0].getsockname()[1], lambda msg: None)
+            running = asyncio.create_task(client.run())
+            await asyncio.wait_for(done.wait(), 10)
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+
+    asyncio.run(play())
+    assert came[1] - left[0] < 0.2
+    assert all(later - earlier > 0.35 for earlier, later in zip(came[1:], came[2:]))
