@@ -1,4 +1,5 @@
 """Version names, the copy of the database before a new version, and the progress of a start."""
+import importlib.util
 import json
 import sqlite3
 import subprocess
@@ -14,6 +15,9 @@ import updates
 import version
 
 ROOT = Path(__file__).parents[2]
+_spec = importlib.util.spec_from_file_location("manager", ROOT / "packaging/manager.py")
+manager = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(manager)
 
 
 def test_a_checkout_is_named_a_development_build():
@@ -33,9 +37,17 @@ def test_nothing_reads_the_placeholder_in_the_project_files():
     ("1.0.1", "1.0.0", True), ("1.10.0", "1.9.9", True), ("1.0.0", "1.0.0", False), ("1.0.0", "1.0.1", False),
     ("1.0.0", "1.0.0-rc.2", True), ("1.0.0", "1.0.0-dev.3+gabc", False), ("1.0.1", "1.0.0-dev.3+gabc", True),
     ("1.0.0", "0.0.0-dev.940+g5ec35f2", True), ("evil", "1.0.0", False), ("1.0.0", "unknown", True),
+    ("1.0.0-rc.2", "1.0.0-rc.1", True), ("1.0.0-rc.10", "1.0.0-rc.9", True), ("1.0.0-rc.1", "1.0.0", False),
+    ("0.9.9", "1.0.0", False), ("1.0.0-dev.4+gabc", "1.0.0-dev.3+gdef", True),
+    # Made by hand from a release candidate: newer than that one, older than the next.
+    ("1.0.0-rc.19.ac.1239ef4", "1.0.0-rc.19", True), ("1.0.0-rc.19", "1.0.0-rc.19.ac.1239ef4", False),
+    ("1.0.0-rc.20", "1.0.0-rc.19.ac.1239ef4", True), ("1.0.0-rc.19", "1.0.0-rc.21.ac.1239ef4", False),
+    ("1.0.0", "1.0.0-rc.21.ac.1239ef4", True), ("1.0.0-rc.19.ac.10", "1.0.0-rc.19.ac.9", True),
+    ("1.0.0-rc.19.ac.2", "1.0.0-rc.19.ac.1239ef4", False), ("1.0.0-rc.19.ac.1", "1.0.0-rc.19.ac.1", False),
 ])
-def test_newer(offered, installed, newer):
+def test_newer_is_the_same_for_the_page_and_the_installer(offered, installed, newer):
     assert updates.is_newer(offered, installed) is newer
+    assert manager.newer(offered, installed) is newer
 
 
 @pytest.fixture

@@ -76,13 +76,15 @@ async def ready(response: Response) -> dict:
 # ── Is there a newer version? ──
 
 def _parts(text: str) -> tuple | None:
-    match = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-(?:rc|dev)\.(\d{1,9})(?:\+\S*)?)?", text)
+    """In order of age. packaging/manager.py has the same rule, and one test for both."""
+    match = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-(rc|dev)\.(\d{1,9})((?:\.[0-9A-Za-z]+)*))?(?:\+\S*)?", text)
     if not match:
         return None
-    *numbers, before = match.groups()
-    # A development build is named after the release before it, so it is newer than that release.
-    stage = 0 if before is None else 1 if "-dev." in text else -1
-    return (*map(int, numbers), stage, int(before or 0))
+    *numbers, kind, count, more = match.groups()
+    # A development build is named after the release before it, so it is newer than that release. A build
+    # made by hand adds words to the name of the one it was made from, and is newer than that one only.
+    words = tuple((0, int(w), "") if w.isdigit() else (1, 0, w) for w in (more or "").split(".")[1:])
+    return *map(int, numbers), {"rc": -1, None: 0, "dev": 1}[kind], int(count or 0), words
 
 
 def is_newer(offered: str, installed: str) -> bool:

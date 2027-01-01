@@ -350,10 +350,3 @@ def test_unattended_answers_become_settings(monkeypatch):
     a = argparse.Namespace(receiver="pi", location="52.5,-1", country="United Kingdom", port=8100)
     assert manager._given(a) == {"BEAST_HOST": "pi", "BEAST_PORT": "30005", "RECEIVER_LAT": "52.5", "RECEIVER_LON": "-1.0",
                                  "HOME_COUNTRY": "United Kingdom"}
-
-
-@pytest.mark.parametrize("offered, installed, newer", [
-    ("1.0.1", "1.0.0", True), ("1.0.0", "1.0.0", False), ("1.0.0", "1.0.0-rc.2", True), ("1.0.0-rc.2", "1.0.0-rc.1", True),
-    ("1.0.0-rc.1", "1.0.0", False), ("1.0.0", "1.0.0-dev.3+gabc", False), ("0.9.9", "1.0.0", False)])
-def test_newer(offered, installed, newer):
-    assert manager.newer(offered, installed) is newer

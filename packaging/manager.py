@@ -198,14 +198,21 @@ def version_of(path: Path) -> str | None:
     return name if VERSION.fullmatch(name) else None
 
 
+def _parts(text: str) -> tuple | None:
+    """In order of age. backend/updates.py has the same rule, and one test for both."""
+    match = re.fullmatch(r"v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-(rc|dev)\.(\d{1,9})((?:\.[0-9A-Za-z]+)*))?(?:\+\S*)?", text)
+    if not match:
+        return None
+    *numbers, kind, count, more = match.groups()
+    # A development build is named after the release before it, so it is newer than that release. A build
+    # made by hand adds words to the name of the one it was made from, and is newer than that one only.
+    words = tuple((0, int(w), "") if w.isdigit() else (1, 0, w) for w in (more or "").split(".")[1:])
+    return *map(int, numbers), {"rc": -1, None: 0, "dev": 1}[kind], int(count or 0), words
+
+
 def newer(offered: str, installed: str) -> bool:
-    def parts(version: str) -> tuple:
-        numbers = tuple(int(n) for n in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
-        # A development build is made after its base, a release candidate before it.
-        rank = 0 if "-rc." in version else 2 if "-dev." in version else 1
-        candidate = re.search(r"-rc\.(\d+)", version)
-        return *numbers, rank, int(candidate[1]) if candidate else 0
-    return parts(offered) > parts(installed)
+    new, old = _parts(offered), _parts(installed)
+    return new is not None and (old is None or new > old)
 
 
 class Lock:

@@ -161,7 +161,8 @@ function CalendarChart({ kind }) {
       <ComposedChart data={points} barCategoryGap={0} margin={{ right: 12, top: 12 }}>
         <CartesianGrid stroke={LINE} vertical={false}/>
         <XAxis dataKey="date" tick={TICK} minTickGap={24} tickFormatter={v => v.slice(5)}/>
-        <YAxis tick={TICK} width={42} domain={[0, range ? 'auto' : 100]} unit={range ? '' : '%'}/>
+        {/* Shares that add up to 100.00000000000001 must not stretch the axis, which then prints that number. */}
+        <YAxis tick={TICK} width={42} domain={[0, range ? 'auto' : 100]} allowDataOverflow={!range} unit={range ? '' : '%'}/>
         <Tooltip contentStyle={TOOLTIP} itemStyle={{ color: TOOLTIP.color }} cursor={{fill: '#ffffff10'}} formatter={v => fmt(v, 1, range ? ' nm' : '%')}
           labelFormatter={date => {
             const d = byDate.get(date)
