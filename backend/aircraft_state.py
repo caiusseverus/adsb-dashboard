@@ -2939,6 +2939,11 @@ class AircraftState:
             self._aircraft.clear()
         return drained
 
+    def tracked(self) -> list:
+        """The aircraft being tracked."""
+        with self._lock:
+            return list(self._aircraft.values())
+
     def get_icaos(self) -> set[str]:
         """Return the current set of tracked ICAO addresses (no snapshot build)."""
         with self._lock:

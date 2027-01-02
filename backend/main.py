@@ -1065,6 +1065,7 @@ async def _hexdb_task() -> None:
 
 _last_wal_checkpoint: float = 0.0
 _WAL_CHECKPOINT_INTERVAL = 3600.0  # 1 hour
+_open_visits_saved = -math.inf  # when, by the monotonic clock
 
 
 def _wal_checkpoint_passive() -> None:
@@ -1200,7 +1201,7 @@ _db_writer_task: asyncio.Task | None = None
 async def _db_step(step: str, fn, *args) -> bool:
     """Run one blocking database step off the loop; log and record a failure."""
     try:
-        await asyncio.to_thread(fn, *args)
+        await _to_its_end(asyncio.to_thread(fn, *args))  # at shutdown, before the final saves begin
     except Exception as exc:
         _db_writer_health.failed(step, exc)
         log.exception("DB writer: %s failed, retrying next cycle", step)
@@ -1222,17 +1223,21 @@ async def _save_locate_checks() -> None:
         await _db_step("radar_pair_blocks", locator.save_pair_places, stats_db.save_radar_pair_blocks)
 
 
+def _snapshot_to_save() -> dict:
+    """The live state without ghost aircraft (bogus CRC decodes)."""
+    snapshot = state.get_snapshot()
+    if config.GHOST_FILTER_MSGS > 0:
+        snapshot = {**snapshot, "aircraft": [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]}
+    return snapshot
+
+
 async def _db_writer_cycle(last_day: str) -> str:
     """One minute's persistence. Returns the day whose rollup is done."""
-    global _last_wal_checkpoint
+    global _last_wal_checkpoint, _open_visits_saved
     # Read before the snapshot: once the UTC day has changed, the snapshot is sure to
     # hold the last minute of the day before.
     today = utc_today().isoformat()
-    snapshot = await asyncio.to_thread(state.get_snapshot)
-    # Filter out ghost aircraft (bogus CRC decodes) before persisting
-    if config.GHOST_FILTER_MSGS > 0:
-        credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
-        snapshot = {**snapshot, "aircraft": credible}
+    snapshot = await asyncio.to_thread(_snapshot_to_save)
     minute_saved = await _db_step("minute", stats_db.write_minute, snapshot)
     if today != last_day and minute_saved:
         # A day is rolled up only after its last minute is saved, and marked done only
@@ -1242,6 +1247,8 @@ async def _db_writer_cycle(last_day: str) -> str:
             notifications.reset_daily()
             last_day = today
     await _db_step("receiver_minutes", _write_receiver_minutes)
+    if time.monotonic() - _open_visits_saved >= config.REGISTRY_FLUSH_SECONDS and await _save_open_visits():
+        _open_visits_saved = time.monotonic()
     await _save_freshness()
     if config.COMMB_DIAGNOSTICS:
         await _db_step("commb", stats_db.commb.flush, state.receiver.commb)
@@ -1392,13 +1399,20 @@ async def _close_expired_visits(expired: list) -> None:
     The aircraft are already gone from the live state, so visits that cannot be saved are
     kept here and tried again with the next call.
     """
-    _unsaved_visits.extend(
-        (ac.icao, int(ac.first_seen), int(ac.last_seen),
-         ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
-        for ac in expired if _credible_aircraft(ac)
-    )
+    _unsaved_visits.extend(_visit_rows(expired))
     if _unsaved_visits:
         await _to_its_end(_save_visits())
+
+
+def _visit_rows(aircraft: list) -> list[tuple]:
+    return [(ac.icao, int(ac.first_seen), int(ac.last_seen),
+             ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
+            for ac in aircraft if _credible_aircraft(ac)]
+
+
+async def _save_open_visits() -> bool:
+    """Save the visits under way, and finished ones still unsaved, for a start after a power cut."""
+    return await _db_step("open_visits", lambda: stats_db.save_open_visits(_unsaved_visits + _visit_rows(state.tracked())))
 
 
 async def _save_visits() -> None:
@@ -1919,6 +1933,9 @@ async def _seed_startup_state() -> None:
     await asyncio.to_thread(stats_db.backfill_daily_coverage)
     await asyncio.to_thread(stats_db.backfill_us_mil_years)
 
+    recovered = await asyncio.to_thread(stats_db.recover_open_visits)
+    if recovered:
+        log.warning("The dashboard was cut off last time: %d visit(s) under way recovered", recovered)
     # Merge visits split by the previous restart before serving any data.
     # Reset the housekeeping timer so the daily task doesn't duplicate this run.
     global _visit_merge_last_ts
@@ -2074,16 +2091,23 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     freshness.sampler.close()
     await _save_freshness()
 
+    final_snapshot = None
+    try:
+        final_snapshot = await asyncio.to_thread(_snapshot_to_save)  # closing the visits empties the live state
+    except Exception:
+        log.exception("Shutdown: final snapshot failed")
+
     log.info("Shutdown: closing in-progress visits…")
     try:
         await _close_expired_visits(state.drain_all())
+        await _save_open_visits()
     except Exception:
         log.exception("Shutdown: visit close-out failed")
 
     log.info("Shutdown: flushing state to disk…")
     try:
-        final_snapshot = state.get_snapshot()
-        await asyncio.to_thread(stats_db.write_minute, final_snapshot)
+        if final_snapshot is not None:
+            await asyncio.to_thread(stats_db.write_minute, final_snapshot)
         await asyncio.to_thread(_write_receiver_minutes)
         # write_minute() may not flush the registry buffer if the interval hasn't
         # elapsed — force a final flush so no aircraft data is lost on clean shutdown.

@@ -428,6 +428,7 @@ class StatsDB:
         # and flushes them as a batch every REGISTRY_FLUSH_SECONDS.  This reduces
         # aircraft_registry SD writes from ~100/minute to ~100 every 5 minutes.
         self._registry_dirty: dict[str, tuple[dict, int, int]] = {}  # (aircraft, first heard, last heard)
+        self._registry_known: set[str] = set()  # aircraft heard at the last minute that are in the registry
         self._last_registry_flush: float = 0.0
         self._registry_flush_interval: float = config.REGISTRY_FLUSH_SECONDS
         self._fit_series: dict = {}  # kept for fit_comparison.advance
@@ -636,6 +637,17 @@ class StatsDB:
                 );
                 CREATE INDEX IF NOT EXISTS visits_by_aircraft_time ON visits(icao, start_ts, id, end_ts);
                 CREATE INDEX IF NOT EXISTS visits_start ON visits(start_ts);
+                -- Visits not finished yet, saved every few minutes: see recover_open_visits
+                CREATE TABLE IF NOT EXISTS open_visits (
+                    icao         TEXT    NOT NULL,
+                    start_ts     INTEGER NOT NULL,
+                    end_ts       INTEGER NOT NULL,
+                    callsign     TEXT,
+                    squawk       TEXT,
+                    max_altitude INTEGER,
+                    msg_count    INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (icao, start_ts)
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS aircraft_registry (
                     icao             TEXT    PRIMARY KEY,
@@ -1130,10 +1142,14 @@ class StatsDB:
                 self._registry_dirty[ac["icao"]] = (ac, first, last)
         self._last_written_ts = written_ts
 
-        # Flush buffered registry upserts when the interval has elapsed.
+        # Flush buffered registry upserts when the interval has elapsed. An aircraft that has
+        # just appeared does not wait for that: a power cut would leave no trace of it.
         now = time.time()
         if self._registry_dirty and now - self._last_registry_flush >= self._registry_flush_interval:
             self._flush_registry()
+        else:
+            self._save_to_registry([icao for icao in heard if icao not in self._registry_known])
+        self._registry_known = set(heard)
 
         # Recalculate type-based rarity flags outside the main write transaction,
         # but only when the interval has elapsed — the rare flag changes at most
@@ -1198,12 +1214,19 @@ class StatsDB:
         if not self._registry_dirty:
             return
         count = len(self._registry_dirty)
-        with self._connect() as conn:
-            for ac, first_ts, last_ts in self._registry_dirty.values():
-                self._upsert_aircraft(conn, ac, last_ts, first_ts)
-        self._registry_dirty.clear()
+        self._save_to_registry(list(self._registry_dirty))
         self._last_registry_flush = time.time()
         log.debug("DB: flushed %d registry entries", count)
+
+    def _save_to_registry(self, icaos: list[str]) -> None:
+        """Save these buffered aircraft; they leave the buffer once that has succeeded."""
+        if not icaos:
+            return
+        with self._connect() as conn:
+            for ac, first_ts, last_ts in map(self._registry_dirty.get, icaos):
+                self._upsert_aircraft(conn, ac, last_ts, first_ts)
+        for icao in icaos:
+            del self._registry_dirty[icao]
 
     def flush_registry_now(self) -> None:
         """Force an immediate registry flush regardless of the interval — call on shutdown."""
@@ -4428,12 +4451,36 @@ class StatsDB:
                     visits,
                 )
                 last_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+                conn.executemany("DELETE FROM open_visits WHERE icao = ? AND start_ts = ?", (v[:2] for v in visits))
                 if last_id is None:
                     return []
                 first_id = last_id - len(visits) + 1
                 return list(range(first_id, last_id + 1))
 
         return self._run_with_lock_retry("write_visits", _write)
+
+    def save_open_visits(self, visits: list[tuple]) -> None:
+        """Replace the saved visits under way; rows as for write_visits."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM open_visits")
+            conn.executemany("INSERT OR REPLACE INTO open_visits VALUES (?,?,?,?,?,?,?)", visits)
+
+    def recover_open_visits(self) -> int:
+        """Turn visits that were under way when the last run was cut off into ordinary ones. Returns how many.
+
+        One that ended just before the cut can be in both tables, and is then left out.
+        Only for the start, before new ones are saved.
+        """
+        with self._connect() as conn:
+            found = conn.execute("""
+                INSERT INTO visits (icao, start_ts, end_ts, callsign, squawk, max_altitude, msg_count)
+                SELECT icao, start_ts, end_ts, callsign, squawk, max_altitude, msg_count FROM open_visits AS o
+                WHERE NOT EXISTS (SELECT 1 FROM visits AS v
+                                  WHERE v.icao = o.icao AND v.start_ts <= o.start_ts AND v.end_ts >= o.end_ts)
+                ORDER BY start_ts
+            """).rowcount
+            conn.execute("DELETE FROM open_visits")
+        return found
 
     def update_visit_route(self, visit_id: int, origin_icao: str | None,
                            dest_icao: str | None) -> None:

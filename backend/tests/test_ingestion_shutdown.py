@@ -192,11 +192,19 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
         assert visits == ["open visit"]
         order.append("visits")
 
-    receiver = SimpleNamespace(drain_all=lambda: ["open visit"],
-                               get_snapshot=lambda: {"wanted": True},
+    live = {"aircraft": ["seen in the last minute"]}
+
+    def drain_all():
+        live["aircraft"] = []
+        return ["open visit"]
+
+    receiver = SimpleNamespace(drain_all=drain_all, tracked=lambda: [],
+                               get_snapshot=lambda: {"wanted": True, **live},
                                receiver=SimpleNamespace(commb=Mock()))
     monkeypatch.setattr(main.config, "COMMB_DIAGNOSTICS", True)
+    monkeypatch.setattr(main, "_ghost_credible", lambda ac: True)
     store = Mock()
+    store.save_open_visits.side_effect = lambda rows: order.append(("open visits", rows))
     store.write_minute.side_effect = lambda snapshot: order.append(("minute", snapshot))
     store.flush_registry_now.side_effect = lambda: order.append("registry")
     connection = Mock()
@@ -225,8 +233,8 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
     await main._graceful_shutdown([])
     store.commb.flush.assert_called_once_with(receiver.receiver.commb, True)
     assert watch.hours == {}
-    assert order == ["pause", ("gps", [(1800, 5, 0, 0, 1860)]), "workers", ("events", True), "visits",
-                     ("minute", {"wanted": True}), "receiver", "registry", ("wind", 0), ("wind", 1800),
+    assert order == ["pause", ("gps", [(1800, 5, 0, 0, 1860)]), "workers", ("events", True), "visits", ("open visits", []),
+                     ("minute", {"wanted": True, "aircraft": ["seen in the last minute"]}), "receiver", "registry", ("wind", 0), ("wind", 1800),
                      "PRAGMA wal_checkpoint(TRUNCATE)"]
 
 

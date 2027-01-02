@@ -85,6 +85,7 @@ def writer(monkeypatch):
     store = Mock()
     store.query_sighting_counts_for_icaos.return_value = {}
     receiver = Mock()
+    receiver.tracked.return_value = []
     receiver.get_snapshot.return_value = {"aircraft": [], "rate_history": []}
     monkeypatch.setattr(main, "stats_db", store)
     monkeypatch.setattr(main, "state", receiver)

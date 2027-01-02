@@ -139,6 +139,7 @@ def test_rollup_counts_exactly_the_utc_day(db):
 def cycle(db, clock, monkeypatch):
     """Run one minute-writer cycle at a given time with a given snapshot."""
     receiver = Mock()
+    receiver.tracked.return_value = []
     receiver.receiver.commb.peek.return_value = None
     monkeypatch.setattr(main, "stats_db", db)
     monkeypatch.setattr(main, "state", receiver)
