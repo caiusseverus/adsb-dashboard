@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import RadarMap, { MapLegend } from './RadarMap'
+import ModeAcRadars, { ModeAcStatus } from './ModeAcRadars'
+import { reloadModeAc, useModeAc } from '../hooks/useModeAc'
+import { modeAcPinRequest } from '../utils/modeAc'
 import RadarPanel from './RadarPanel'
 import CodePanel from './CodePanel'
 import RadarTable from './RadarTable'
@@ -21,6 +24,8 @@ import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { confirmAction } from '../utils/confirm'
 
+const NO_RADARS = []
+const pinLabel = radar => radar.modeAc ? radar.id : radarLabel(radar)
 const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
 
 // Asks Overpass for radar-like features in the view. Started by a click, as the
@@ -93,6 +98,17 @@ function downloadKml(radars) {
  */
 export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiver = null }) {
   const { radars, copies, failed, loadedAt } = useRadarTracks()
+  const ac = useModeAc()
+  const [source, setSource] = useState('all')
+  const [selectedAc, setSelectedAc] = useState(null)
+  const hasAc = ac.enabled || ac.tracks.length > 0
+  const filterable = iid == null && hasAc
+  const showAc = filterable && source !== 's'
+  const showS = !filterable || source !== 'ac'
+  const selectAcMarker = useCallback(id => {
+    setSelectedAc(id)
+    glideTo(document.querySelector('[aria-label="Mode A/C radars"]'))
+  }, [])
   const [showCopies, setShowCopies] = useState(false)
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
@@ -123,7 +139,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
-  const listed = editingId == null ? null : known?.find(radar => radar.id === editingId)
+  const listed = editingId == null ? null : (editTarget?.modeAc ? ac.tracks : known)?.find(radar => radar.id === editingId)
   const editing = editingId == null ? null : listed ?? editTarget
   const [saving, setSaving] = useState(false)
   const draft = editing ? parsePosition(pinText) : null
@@ -189,11 +205,11 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
     if (editingId === radar.id) {
       // Already open: show it again, keeping whatever has been typed or picked.
       setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
-      openRadar(radar.id)
+      if (!radar.modeAc) openRadar(radar.id)
       return
     }
     if (editingId != null && dirtyRef.current
-      && !await confirmAction({ title: `Discard the unsaved pin for radar ${radarLabel(editing)}?`, action: 'Discard', keep: 'Keep editing' })) return
+      && !await confirmAction({ title: `Discard the unsaved pin for radar ${pinLabel(editing)}?`, action: 'Discard', keep: 'Keep editing' })) return
     dirtyRef.current = false
     if (editingId == null) satelliteBeforeRef.current = satellite
     setNotice(null)
@@ -203,7 +219,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
     setPinText(radar.pin ? `${radar.pin.lat}, ${radar.pin.lon}` : '')
     setSatellite(true)
     if (radar.id !== radarId || mapZoom == null || mapZoom < MIN_ZOOM) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
-    openRadar(radar.id)
+    if (!radar.modeAc) openRadar(radar.id)
     glideTo(document.querySelector('[data-slot="radar-list"]'))
   }
 
@@ -218,19 +234,22 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   }
 
   const saved = async (radar, stored) => {
-    const read = await reloadRadarTracks()
-    if (!stored) setNotice(`The pin of radar ${radarLabel(radar)} is in use but not stored yet. The server will try again; until then, a restart loses it.`)
+    const read = await (radar.modeAc ? reloadModeAc() : reloadRadarTracks())
+    if (!radar.modeAc && !stored) setNotice(`The pin of radar ${radarLabel(radar)} is in use but not stored yet. The server will try again; until then, a restart loses it.`)
     else if (!read) setNotice('Pin saved. The list will update when the connection returns.')
   }
 
+  const visibleS = showS ? drawn : NO_RADARS
+  const visibleAc = showAc ? ac.tracks : NO_RADARS
   return (
     <section className={pageStyles.card} data-panel="radar-list">
       <div className={pageStyles.cardHeader}>
         <h2 className={pageStyles.cardTitle}>Radars</h2>
         {radars && (
           <span className={pageStyles.cardSub}>
-            {countRadars(radars)}{confirmed.length > 0 && ` · ${locked} locked`}
-            {copies?.length > 0 && (
+            {hasAc && 'Mode S · '}{countRadars(radars)}{confirmed.length > 0 && ` · ${locked} locked`}
+            {hasAc && ` · ${ac.tracks.length} Mode A/C`}
+            {showS && copies?.length > 0 && (
               <button type="button" className={styles.textButton} aria-expanded={showCopies} onClick={() => setShowCopies(open => !open)}>
                 {countCopies(copies)}
               </button>
@@ -238,7 +257,19 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
           </span>
         )}
       </div>
-      {showCopies && copies?.length > 0 && (
+      {filterable && (
+        <div className={styles.mapControls}>
+          <label>Source
+            <select value={source} disabled={editing != null} onChange={event => setSource(event.target.value)} className={pageStyles.controlInput}>
+              <option value="all">All sources</option>
+              <option value="s">Mode S</option>
+              <option value="ac">Mode A/C</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {showAc && <ModeAcStatus feed={ac} />}
+      {showS && showCopies && copies?.length > 0 && (
         <div className={styles.copies} role="region" aria-label="False radars">
           <p>Caused by damaged replies from another radar. Pin one to keep it.</p>
           <ul>
@@ -252,23 +283,25 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
           </ul>
         </div>
       )}
-      {failed && (
+      {showS && failed && (
         <div className={styles.error} role="status">
           {loadedAt ? `Not updated since ${fmtClock(loadedAt / 1000)}. Retrying.` : 'Could not load the radars. Retrying.'}
         </div>
       )}
       {notice && <div className={styles.error} role="status">{notice}</div>}
-      {radars == null && !failed && <div className={pageStyles.empty}>Loading…</div>}
-      {radars && radars.length === 0 && <div className={pageStyles.empty}>No radars located yet. How long this takes depends on traffic: busy areas are quicker.</div>}
-      {radars && (radars.length > 0 || receiver) && (
+      {showS && radars == null && !failed && <div className={pageStyles.empty}>Loading…</div>}
+      {showS && radars && radars.length === 0 && <div className={pageStyles.empty}>No {hasAc && 'Mode S '}radars located yet. How long this takes depends on traffic: busy areas are quicker.</div>}
+      {(visibleAc.length > 0 || (radars && (radars.length > 0 || receiver))) && (
         <>
           <div className={styles.mapControls}>
-            <button type="button" disabled={!shown || editingId === radarId || saving} title={shown ? undefined : 'Open a radar first'} onClick={() => editPin(shown)}>
-              {shown ? `${shown.pin ? 'Edit' : 'Set'} pin ${radarLabel(shown)}` : 'Edit pin'}
-            </button>
-            <label>
-              <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Uncertainty areas
-            </label>
+            {showS && <>
+              <button type="button" disabled={!shown || editingId === radarId || saving} title={shown ? undefined : 'Open a radar first'} onClick={() => editPin(shown)}>
+                {shown ? `${shown.pin ? 'Edit' : 'Set'} pin ${radarLabel(shown)}` : 'Edit pin'}
+              </button>
+              <label>
+                <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Uncertainty areas
+              </label>
+            </>}
             <label>
               <input type="checkbox" checked={satellite} onChange={event => setSatellite(event.target.checked)} /> Satellite
             </label>
@@ -288,17 +321,19 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
                 <button type="button" onClick={osm.clear}>Hide towers</button>
               </>
             )}
-            <button type="button" disabled={drawn.length === 0} onClick={() => zoomTo(drawn)}>
+            <button type="button" disabled={!visibleS.length && !visibleAc.length} onClick={() => zoomTo([...visibleS, ...visibleAc.map(site => site.place)])}>
               {iid == null ? 'Zoom to all' : `Zoom to ${codeName(iid)}`}
             </button>
-            <button type="button" disabled={confirmed.length === 0} onClick={() => downloadKml(radars)}>
-              Download for Google Earth
-            </button>
+            {showS && <button type="button" disabled={confirmed.length === 0} onClick={() => downloadKml(radars)}>
+              Download {hasAc && 'Mode S '}for Google Earth
+            </button>}
           </div>
           {editing && (
             <PinEditor
               key={`pin-${editingId}`}
               radar={editing}
+              label={pinLabel(editing)}
+              request={editing.modeAc ? modeAcPinRequest : undefined}
               position={pinText}
               setPosition={setPinText}
               onSaved={stored => saved(editing, stored)}
@@ -306,19 +341,21 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
               dirtyRef={dirtyRef}
               onBusy={setSaving}
               missing={!listed}
-              viewing={shown && shown.id !== editingId ? radarLabel(shown) : null}
+              viewing={showS && !editing.modeAc && shown && shown.id !== editingId ? radarLabel(shown) : null}
             />
           )}
           <RadarMap
-            radars={drawn}
-            shown={shown}
+            radars={visibleS}
+            modeAc={visibleAc}
+            onModeAc={selectAcMarker}
+            shown={showS ? shown : null}
             focus={focus}
             onSelect={openOnMap}
             showSpreads={showSpreads}
             satellite={satellite}
             onPick={editing ? pick : null}
             draft={draft}
-            draftLabel={editing ? radarLabel(editing) : null}
+            draftLabel={editing ? pinLabel(editing) : null}
             editingId={editingId}
             osmFeatures={osm.features}
             viewRef={viewRef}
@@ -326,21 +363,28 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
             receiver={receiver}
             fitRequest={fitRequest}
           />
-          <MapLegend pulse={Boolean(editing?.pulse)} />
+          <MapLegend modeAc={visibleAc.length > 0} modeS={showS} pulse={Boolean(editing?.pulse)} />
         </>
+      )}
+      {showAc && (
+        <ModeAcRadars feed={ac} radars={radars} selected={selectedAc} onSelect={setSelectedAc}
+          disabled={saving || editing != null} onEdit={editPin} onFocus={site => {
+            setFocus({ ...site.place })
+            glideTo(document.querySelector('[data-slot="radar-list"]'))
+          }} />
       )}
       {radars && iid != null && !openRow && (
         <CodePanel iid={iid} radars={radars} current={!failed} receiver={receiver} onOpen={openRadar} onClose={onAllCodes} />
       )}
-      {live && (
+      {showS && live && (
         <RadarPanel row={live} open={openRow != null} receiver={receiver} radars={radars} current={!failed} now={now} takeFocus={openedHere}
           editing={editing != null} onClose={closeRadar} onOpen={() => openRadar(live.radar.id)} onOpenRadar={id => openRadar(id, true)}
           onEditPin={editingId === radarId || saving ? null : () => editPin(live.radar)} />
       )}
-      {radars?.length > 0 && (
+      {showS && radars?.length > 0 && (
         <>
           <div className={styles.listControls}>
-            <input type="search" className={pageStyles.controlInput} aria-label="Find a radar" placeholder="Find a radar"
+            <input type="search" className={pageStyles.controlInput} aria-label="Find a radar" placeholder={hasAc ? "Find a Mode S radar" : "Find a radar"}
               value={text} onChange={event => setText(event.target.value)} />
             {iid == null ? (
               <>

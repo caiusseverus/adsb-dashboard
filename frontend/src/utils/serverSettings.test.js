@@ -40,3 +40,11 @@ test('Commands to a Beast stop at another address or port, and are as saved once
   // While another address is being saved, going back to the old one is a change of its own.
   assert.deepEqual(edits({}, [['BEAST_HOST', 'pi']], { saving: true }), { BEAST_HOST: 'pi', BEAST_CONTROL: false, BEAST_CLASSIC: false })
 })
+
+test('Mode A/C discovery requires a fresh opt-in after a splitter change', () => {
+  const field = RECEIVER_FIELDS.find(f => f.name === 'BEAST_PORT')
+  const values = { BEAST_PORT: 40005, MODE_AC_RADAR_ENABLED: true }
+  const moved = draftAfter({}, field, '40006', values, { receiver: true })
+  assert.equal(moved.MODE_AC_RADAR_ENABLED, false)
+  assert.deepEqual(draftAfter(moved, field, '40005', values, { receiver: true }), {})
+})

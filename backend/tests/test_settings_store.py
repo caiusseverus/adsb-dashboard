@@ -17,6 +17,7 @@ ROOT = BACKEND.parent
 
 # A value other than the default for every setting that moved.
 MOVED = {
+    "MODE_AC_RADAR_ENABLED": "true",
     "BEAST_CONTROL": "true", "BEAST_CLASSIC": "true", "BEAST_DF_FILTER": "true", "BEAST_SUPPRESS_045": "true",
     "BEAST_MODE_AC": "true", "BEAST_CRC": "false", "BEAST_FEC": "false", "BEAST_VERBATIM": "true",
     "BEAST_HOST": "adsbpi", "BEAST_PORT": "30006", "RECEIVER_LAT": "51.5", "RECEIVER_LON": "-0.25",
@@ -31,6 +32,7 @@ MOVED = {
     "MLAT_FUSION": "Kalman", "GHOST_FILTER_MSGS": "4", "HIRES_MAX_AGE_S": "21600", "HIRES_MAX_POINTS": "500000",
 }
 IN_USE = {
+    "MODE_AC_RADAR_ENABLED": True,
     "BEAST_CONTROL": True, "BEAST_CLASSIC": True, "BEAST_DF_FILTER": True, "BEAST_SUPPRESS_045": True,
     "BEAST_MODE_AC": True, "BEAST_CRC": False, "BEAST_FEC": False, "BEAST_VERBATIM": True,
     "BEAST_HOST": "adsbpi", "BEAST_PORT": 30006, "HOME_COUNTRY": "United Kingdom",
@@ -216,7 +218,7 @@ def test_the_code_reads_only_advanced_settings_from_the_environment():
 def test_moved_advanced_and_obsolete_do_not_overlap():
     kinds = [settings_store.MOVED, settings_store.ADVANCED, settings_store.OBSOLETE]
     assert sum(map(len, kinds)) == len(frozenset().union(*kinds))
-    assert (len(settings_store.MOVED), len(settings_store.OBSOLETE)) == (43, 19)
+    assert (len(settings_store.MOVED), len(settings_store.OBSOLETE)) == (44, 19)
 
 
 def test_the_page_offers_every_setting():
@@ -249,6 +251,7 @@ import asyncio, json, config
 assert config.DB_PATH.resolve().is_relative_to(config.DATA_DIR), config.DB_PATH  # before main opens it
 import main, settings_store
 main.BeastClient.run = lambda self: asyncio.sleep(3600)
+main.mode_ac_api.supervise = lambda: asyncio.sleep(3600)
 async def go():
     async with main.lifespan(main.app):
         return settings_store.ignored_environment()

@@ -49,6 +49,7 @@ import background_logging
 import receiver_location
 import settings_api
 import settings_store
+from mode_ac import api as mode_ac_api
 import startup_phase
 import updates
 import readsb_stats
@@ -2405,6 +2406,7 @@ async def lifespan(app: FastAPI):
     if config.READSB_STATS_ENABLED:
         _bg(readsb_stats.readsb_stats_poller())
     _bg(updates.daily_check())
+    _bg(mode_ac_api.supervise())
     _bg(_housekeeping_loop())
     _bg(memory_cleanup.nightly())
     _bg(memory_cleanup.give_back())
@@ -2547,6 +2549,7 @@ radar_api._search_status = search_status
 radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
+app.include_router(mode_ac_api.router)
 app.include_router(radar_api.router)
 app.include_router(locate_router)
 

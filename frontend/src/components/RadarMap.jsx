@@ -21,6 +21,7 @@ const NauticalScale = L.Control.Scale.extend({
   },
 })
 
+const MODE_AC_COLOUR = '#50dcde'
 const RADAR_COLOUR = '#bc8cff'
 const OPEN_COLOUR = RADAR_OPEN
 const OUTSIDE_COLOUR = '#d29922'
@@ -88,14 +89,17 @@ function drawRadar(layer, radar, { open, select }) {
 }
 
 // pulse: whether a radar's pulse place is drawn, as it is while that radar is pinned.
-export function MapLegend({ pulse }) {
+export function MapLegend({ pulse, modeAc, modeS = true }) {
   return (
     <div className={styles.mapLegend}>
-      <span><i style={{ background: RADAR_COLOUR }} /> Radar</span>
-      <span><i style={{ background: OPEN_COLOUR, outline: `2px solid ${PIN_RING}` }} /> Open radar</span>
-      <span><i style={{ border: `1.5px solid ${PIN_RING}` }} /> Pin</span>
-      {pulse && <span><i style={{ border: `1.5px dashed ${PULSE_COLOUR}` }} /> Pulse timing</span>}
-      <span><i style={{ border: `2px solid ${OUTSIDE_COLOUR}` }} /> Pin outside the uncertainty area</span>
+      {modeAc && <span><i style={{ border: `2px solid ${MODE_AC_COLOUR}` }} /> Mode A/C site</span>}
+      {modeS && <>
+        <span><i style={{ background: RADAR_COLOUR }} /> {modeAc ? 'Mode S' : 'Radar'}</span>
+        <span><i style={{ background: OPEN_COLOUR, outline: `2px solid ${PIN_RING}` }} /> Open radar</span>
+        <span><i style={{ border: `1.5px solid ${PIN_RING}` }} /> Pin</span>
+        {pulse && <span><i style={{ border: `1.5px dashed ${PULSE_COLOUR}` }} /> Pulse timing</span>}
+        <span><i style={{ border: `2px solid ${OUTSIDE_COLOUR}` }} /> Pin outside the uncertainty area</span>
+      </>}
       <span><i style={{ background: RECEIVER_COLOUR, border: `1.5px solid ${PIN_RING}` }} /> Receiver</span>
     </div>
   )
@@ -112,7 +116,7 @@ export function MapLegend({ pulse }) {
 // rests on one or two fits. One not among radars is drawn only while it is open.
 // receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
 // fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
-export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
+export default function RadarMap({ radars, modeAc, onModeAc, shown, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const drawnRef = useRef(new Map())
@@ -210,6 +214,27 @@ export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, 
     }
   }, [radars, shown, select])
 
+  // A separate layer keeps candidates out of the Mode S beam, fit and selection logic.
+  useEffect(() => {
+    if (!modeAc?.length) return
+    const layer = L.layerGroup().addTo(mapRef.current)
+    for (const { id, place, pin } of modeAc) {
+      L.circleMarker([place.lat, place.lon], {
+        radius: 10, color: MODE_AC_COLOUR, weight: 2, fill: false, dashArray: pin ? null : '4 3',
+      }).bindTooltip(textTooltip([id]), {
+        permanent: true, direction: 'left', offset: [-10, 0], interactive: true,
+        className: `${styles.label} ${styles.modeAcLabel}`,
+      }).on('click', () => {
+        if (!pickingRef.current) onModeAc(id)
+      }).addTo(layer)
+    }
+    if (!fittedRef.current) {
+      mapRef.current.fitBounds(modeAc.map(({ place }) => [place.lat, place.lon]), { padding: [30, 30], maxZoom: 9 })
+      fittedRef.current = true
+    }
+    return () => { layer.remove() }
+  }, [modeAc, onModeAc])
+
   // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
   useEffect(() => {
     if (!onPick) return undefined
@@ -281,5 +306,5 @@ export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, 
       .addTo(draftLayerRef.current)
   }, [draftLat, draftLon, draftLabel])
 
-  return <div ref={mapDivRef} className={styles.map} role="region" aria-label="Map of confirmed radars" />
+  return <div ref={mapDivRef} className={styles.map} role="region" aria-label={modeAc?.length ? "Map of radar sites" : "Map of confirmed radars"} />
 }

@@ -324,3 +324,19 @@
 .listControls input[type='search'] {
   width: min(18rem, 100%);
 }
+
+.modeAc {
+  margin: 0.75rem 0;
+  font-size: var(--radar-control-text);
+  overflow-wrap: anywhere;
+  scroll-margin-top: 5rem;
+}
+
+.modeAcTable {
+  overflow-x: auto;
+  margin-bottom: 0.75rem;
+}
+
+.modeAcLabel {
+  color: #50dcde;
+}

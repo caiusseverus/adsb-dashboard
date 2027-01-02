@@ -28,13 +28,17 @@ export default function BeastControls({ saved, draft, edit }) {
   if (status?.state === 'unavailable' || (!status && saved.INGEST_MODE === 'readsb')) return null
 
   const options = { ...saved, ...draft }
-  const changed = BEAST_FIELDS.some(f => f.name in draft) || 'BEAST_PORT' in draft || 'BEAST_HOST' in draft
+  const moved = 'BEAST_PORT' in draft || 'BEAST_HOST' in draft
+  const changed = moved || BEAST_FIELDS.some(f => f.name !== 'MODE_AC_RADAR_ENABLED' && f.name in draft)
   const toggle = (key, disabled = false) => (
     <label><input type="checkbox" checked={!!options[key]} disabled={disabled}
       onChange={e => edit(fields[key], e.target.checked)} /> {fields[key].label}</label>
   )
   return (
     <div className={styles.beastControls}>
+      {toggle('MODE_AC_RADAR_ENABLED', moved)}
+      <small>{moved ? 'Save the new address and port before enabling Mode A/C.' :
+        'Opens another connection and sends the J command. Only use a splitter with independent client settings. This adds network traffic and processor load.'}</small>
       {toggle('BEAST_CONTROL')}
       {options.BEAST_CONTROL && <>
         <small>Use only with a receiver or beast-splitter port that accepts commands. Save applies these options on this connection and every reconnect.</small>
@@ -44,7 +48,7 @@ export default function BeastControls({ saved, draft, edit }) {
             {toggle('BEAST_DF_FILTER')}
             {options.BEAST_DF_FILTER && <small>This also stops altitude, squawk and Comm-B replies. Aircraft without ADS-B then have no altitude or squawk, and radar analysis is limited.</small>}
             {toggle('BEAST_MODE_AC')}
-            {options.BEAST_MODE_AC && <small>The dashboard discards Mode A/C messages.</small>}
+            {options.BEAST_MODE_AC && <small>The main connection discards Mode A/C. Radar Finder uses a separate connection.</small>}
             {toggle('BEAST_CLASSIC')}
             <small>Leave unchecked for Radarcape (R) ports, even with a Classic receiver. The Classic filter command changes timestamps on R ports.</small>
             {options.BEAST_CLASSIC && toggle('BEAST_SUPPRESS_045', options.BEAST_DF_FILTER)}

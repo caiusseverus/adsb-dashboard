@@ -60,6 +60,8 @@ The Status page lists lines that have no effect.
 | Setting | Default | What it does |
 |---|---|---|
 | `RADAR_CORE_ENABLED` | true | Radar pages and locating aircraft. |
+| `MODE_AC_SPACING` | 0 | Set to 1 for the optional hourly [interrogation spacing search](mode-ac-radar.md#optional-search-by-interrogation-spacing). Requires Mode A/C discovery. |
+| `MODE_AC_TIMING_SHADOW` | 0 | Set to 1 for [diagnostic beam timing](mode-ac-radar.md) with a separate timing site file. Requires Mode A/C discovery. |
 | `RADAR_CORE_MANAGED` | true | `false` if you run `radar-core` yourself. |
 | `RADAR_CORE_BINARY` | the one supplied | Path of `radar-core`. |
 | `RADAR_CORE_SOCKET` | /run/adsb/radar-core.sock | Its socket. |

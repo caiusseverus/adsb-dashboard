@@ -44,6 +44,7 @@ BEAST_CLASSIC: bool = False
 BEAST_DF_FILTER: bool = False
 BEAST_SUPPRESS_045: bool = False
 BEAST_MODE_AC: bool = False
+MODE_AC_RADAR_ENABLED: bool = False
 BEAST_CRC: bool = True
 BEAST_FEC: bool = True
 BEAST_VERBATIM: bool = False

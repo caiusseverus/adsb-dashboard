@@ -1,6 +1,7 @@
 // The fields of the server's settings. `name` is the server's name for each.
 // type: text, number, switch, choice, country or secret (can be replaced, is never shown).
 export const BEAST_FIELDS = [
+  { name: 'MODE_AC_RADAR_ENABLED', label: 'Find radars with Mode A/C (Beast splitter only)', type: 'switch' },
   { name: 'BEAST_CONTROL', label: 'Send commands to a hardware Beast', type: 'switch' },
   { name: 'BEAST_DF_FILTER', label: 'Receive only DF11, DF17 and DF18 for Mode S', type: 'switch' },
   { name: 'BEAST_CLASSIC', label: 'This port uses a Beast Classic listener (B)', type: 'switch' },
@@ -82,7 +83,8 @@ export function draftAfter(draft, field, value, values, { receiver = false, savi
   if (receiver && ENDPOINT.includes(field.name)) {
     // An opt-in is only valid for the address and port where it was made; back at those, it is as it was saved.
     const moved = ENDPOINT.some(name => name in next)
-    for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC']) {
+    for (const key of ['BEAST_CONTROL', 'BEAST_CLASSIC', 'MODE_AC_RADAR_ENABLED']) {
+      if (!(key in values)) continue
       if (moved && (saving || values[key])) next[key] = false
       else delete next[key]
     }

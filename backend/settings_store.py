@@ -143,6 +143,7 @@ SETTINGS: dict[str, Setting] = {
     "BEAST_DF_FILTER": Setting(False, _switch),
     "BEAST_SUPPRESS_045": Setting(False, _switch),
     "BEAST_MODE_AC": Setting(False, _switch),
+    "MODE_AC_RADAR_ENABLED": Setting(False, _switch),
     "BEAST_CRC": Setting(True, _switch),
     "BEAST_FEC": Setting(True, _switch),
     "BEAST_VERBATIM": Setting(False, _switch),
@@ -183,6 +184,7 @@ ELSEWHERE = {name for name, setting in SETTINGS.items() if setting.key}
 MOVED = frozenset(SETTINGS) | {"RECEIVER_LAT", "RECEIVER_LON"}
 
 ADVANCED = frozenset("""
+MODE_AC_SPACING MODE_AC_TIMING_SHADOW
 HOST_PORT DB_PATH ADSB_DATA_DIR READSB_POLL_INTERVAL_S READSB_AIRCRAFT_JSON_PATH READSB_AIRCRAFT_JSON_URL
 POS_FRESH_S ALT_FRESH_S SQLITE_SYNCHRONOUS RARITY_RECALC_SECONDS REGISTRY_FLUSH_SECONDS MEMORY_POLICY_ENABLED
 QUEUE_PRESSURE_ELEVATED QUEUE_PRESSURE_HIGH QUEUE_PRESSURE_CRITICAL SNAPSHOT_MODE_OVERRIDE PUSH_INTERVAL_S
@@ -359,9 +361,18 @@ def save(db, changes: dict[str, Any]) -> set[str]:
         if endpoint_changed:
             # Permission to send commands and the meaning of G/g belong to the listener.
             texts.setdefault(_key("BEAST_CONTROL"), "false")
+            texts.setdefault(_key("MODE_AC_RADAR_ENABLED"), "false")
             texts.setdefault(_key("BEAST_CLASSIC"), "false")
         used = (*(n for n, s in SETTINGS.items() if not s.restart), "MLAT_SERVERS", "RECEIVER_ALT_SET")
         before = {name: getattr(config, name) for name in used}
         db.save_settings(texts)
         _use(db, [name for name, setting in SETTINGS.items() if not setting.restart])
         return {name for name in used if getattr(config, name) != before[name]}
+
+
+def mode_ac_endpoint() -> tuple[str, int] | None:
+    """Read the listener and its command permission together during a settings change."""
+    with _lock:
+        if config.MODE_AC_RADAR_ENABLED and used_at_start("INGEST_MODE") != "readsb":
+            return config.BEAST_HOST, config.BEAST_PORT
+        return None

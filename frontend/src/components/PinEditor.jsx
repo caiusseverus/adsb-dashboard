@@ -10,13 +10,13 @@ const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 // position is the panel's, so that a click on the map can fill it in. dirtyRef tells
 // the panel whether there is anything to lose; viewing names another radar the
 // page is showing, whose map clicks still place this radar's pin.
-export default function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, viewing, onBusy, missing }) {
+export default function PinEditor({ radar, label = radarLabel(radar), request = pinRequest, position, setPosition, onSaved, onClose, dirtyRef, viewing, onBusy, missing }) {
   const editable = radar.pin ?? null
   const [note, setNote] = useState(editable?.note ?? '')
   const [initial] = useState(() => ({ position, note: editable?.note ?? '' }))
   const dirty = position !== initial.position || note !== initial.note
   dirtyRef.current = dirty
-  useEffect(() => dirty ? askBeforeLeaving(`Discard the unsaved pin for radar ${radarLabel(radar)}?`) : undefined, [dirty, radar])
+  useEffect(() => dirty ? askBeforeLeaving(`Discard the unsaved pin for radar ${label}?`) : undefined, [dirty, label])
   const [busy, setBusyState] = useState(false)
   // The panel holds every other Edit while a save is under way, so its outcome always lands here,
   // and the fields and map picking are held too: what is sent is what the editor shows.
@@ -26,13 +26,12 @@ export default function PinEditor({ radar, position, setPosition, onSaved, onClo
   }
   useEffect(() => () => onBusy(false), [onBusy])
   const [error, setError] = useState(null)
-  const label = radarLabel(radar)
 
   async function send(pin) {
     setBusy(true)
     setError(null)
     try {
-      const { path, options } = pinRequest(radar, pin)
+      const { path, options } = request(radar, pin)
       const response = await fetch(`${API_BASE}${path}`, options)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const { updated = true, persisted } = await response.json()

@@ -673,6 +673,10 @@ class StatsDB:
             """)
         self._run_migrations()
         self._upgrade_layout()
+        # Only database copies made by backup() carry this one-use table.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mode_ac_restore'").fetchone():
+            from mode_ac.backup import restore_catalog
+            restore_catalog(conn, config.DB_PATH, config.DATA_DIR)
         log.info("DB: schema ready at %s", config.DB_PATH)
 
     def _upgrade_layout(self) -> None:
@@ -4063,6 +4067,8 @@ class StatsDB:
                     try:
                         pages = max(1, _BACKUP_STEP_BYTES // page_bytes)
                         src.backup(dest, pages=pages, progress=_paced(part, pages * page_bytes))
+                        from mode_ac.backup import include_catalog
+                        include_catalog(dest, config.DATA_DIR)
                     finally:
                         dest.close()
                 finally:

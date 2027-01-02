@@ -6,7 +6,7 @@ A live web dashboard for your ADS-B receiver. It connects to readsb, dump1090-fa
 - **Map**: live map with [radar beams](docs/radar-beams.md), sky view, coverage, traffic flow, and wind and temperature aloft
 - **Aircraft**: the fleet seen, notable sightings, emergencies and ACAS events
 - **Receiver**: range, signal and reception, now and over time
-- **Radar**: the radars heard, and aircraft without ADS-B located from them
+- **Radar**: the radars heard, optional [Mode A/C site discovery](docs/mode-ac-radar.md), and aircraft without ADS-B located from Mode S replies
 - **Settings**: receiver, alerts, watchlist, Chromecast, backups and updates
 
 ## Install
