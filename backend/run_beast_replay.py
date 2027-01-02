@@ -112,7 +112,7 @@ async def replay(args):
     start = time.perf_counter()
     async with server:
         client = beast_client.BeastClient("127.0.0.1", server.sockets[0].getsockname()[1],
-                                          name="replay", on_batch=enqueue)
+                                          name="replay", on_batch=enqueue, inbox=main._msg_queue)
         client._running = True
         try:
             await asyncio.wait_for(client._connect_and_read(), timeout=args.timeout)

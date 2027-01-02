@@ -13,7 +13,8 @@ def _run_with_burst(monkeypatch, runner, count):
     names = []
 
     class BurstClient:
-        def __init__(self, host, port, on_batch, name="Beast", connections=0, silent_after_s=0, control=None):
+        def __init__(self, host, port, on_batch, name="Beast", connections=0, silent_after_s=0, control=None, inbox=None):
+            assert inbox is main._msg_queue
             assert (control is not None) == (name == "receiver")
             self.connections = connections
             names.append(name)

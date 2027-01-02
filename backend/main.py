@@ -816,7 +816,8 @@ async def _beast_runner() -> None:
     global _receiver_client, _receiver_connections
     control = BeastControl(config)
     client = _receiver_client = BeastClient(*control.endpoint, name="receiver", control=control,
-                                            on_batch=_enqueue_frames, connections=_receiver_connections)
+                                            on_batch=_enqueue_frames, connections=_receiver_connections,
+                                            inbox=_msg_queue)
     try:
         await client.run()
     finally:
@@ -826,7 +827,7 @@ async def _beast_runner() -> None:
 
 async def _mlat_runner(name: str, host: str, port: int) -> None:
     client = BeastClient(host, port, name=f"MLAT {name}", silent_after_s=300,  # often nothing for a minute or two
-                         on_batch=lambda frames: _enqueue_frames(frames, name))
+                         on_batch=lambda frames: _enqueue_frames(frames, name), inbox=_msg_queue)
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
     await client.run()
 

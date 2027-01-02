@@ -21,6 +21,7 @@ from collections import deque
 from typing import Callable, Optional, Tuple, Union
 
 from beast_clock import UNTIMED
+from frame_queue import FrameQueue
 from beast_control import BeastControl
 
 try:
@@ -36,6 +37,10 @@ _READ_BYTES = 4096
 # This pause lets a few packets come together, which about halves the load. The time of a message is
 # not affected: it comes from the receiver's own clock.
 _GATHER_S = 0.02
+# Leave room for concurrent reads from the receiver and MLAT feeds. Bound
+# the delay across a whole burst, not per read, so overload still sheds work.
+_BURST_WAIT_S = 1.0
+_DRAIN_POLL_S = 0.01
 _RETRY_S = 5.0   # from one try to connect to the next: one that held for longer is made again at once
 
 # Cumulative count of non-0x1A bytes discarded while re-synchronising the frame
@@ -53,10 +58,12 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
 class BeastClient:
     def __init__(self, host: str, port: int, on_message: Callable[[dict], None] | None = None,
                  name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None,
-                 connections: int = 0, silent_after_s: float = 0.0, control: BeastControl | None = None):
+                 connections: int = 0, silent_after_s: float = 0.0, control: BeastControl | None = None,
+                 inbox: FrameQueue | None = None):
         if (on_message is None) == (on_batch is None):
             raise ValueError("Supply exactly one Beast message or batch handler")
         self.control = control
+        self._inbox = inbox
         self._on_batch = on_batch
         self._name = name  # says in the log which stream a line is about
         self._host = host
@@ -117,6 +124,9 @@ class BeastClient:
                 await self.control.connected(writer)
             if self._native_parser is not None:
                 reconnect_discarded_bytes += self._native_parser.reset()
+            inbox = self._inbox
+            capacity = inbox.maxsize if inbox is not None else 0
+            deadline = None
             while self._running:
                 # wait_for raises TimeoutError, which is caught in run()
                 chunk = await asyncio.wait_for(reader.read(_READ_BYTES), timeout=30)
@@ -161,6 +171,20 @@ class BeastClient:
                     "parse_offcpu_ms": round(max(0.0, parse_wall_s - parse_cpu_s) * 1000, 2),
                     "parser_mode": parser_mode,
                 })
+                # A delayed TCP feed can deliver seconds of data at once.
+                # Let the decoder catch up before expanding the next read
+                # into Python objects. StreamReader already limits buffering.
+                if capacity > 0:
+                    depth = inbox.qsize()
+                    if depth <= capacity // 2:
+                        deadline = None
+                    elif depth >= capacity * 9 // 10:
+                        now = time.monotonic()
+                        if deadline is None:
+                            deadline = now + _BURST_WAIT_S
+                        while now < deadline and inbox.qsize() > capacity * 4 // 5:
+                            await asyncio.sleep(min(_DRAIN_POLL_S, deadline - now))
+                            now = time.monotonic()
                 if len(chunk) < _READ_BYTES:  # a full read: there may be more waiting
                     await asyncio.sleep(_GATHER_S)
         finally:
