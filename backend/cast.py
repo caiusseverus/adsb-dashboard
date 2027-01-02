@@ -16,12 +16,13 @@ Flow:
 import io
 import json
 import logging
-import ssl
 import threading
 import time
 import urllib.request
 import uuid
 from datetime import datetime
+
+import enrichment
 
 log = logging.getLogger(__name__)
 
@@ -179,7 +180,6 @@ _PHOTO_MISS_TTL_S = 300.0
 _PHOTO_CACHE_MAX = 200  # hard cap: at most 200 photos (~10 MB worst case)
 _cooldown_sweep_ts: float = 0.0
 _COOLDOWN_SWEEP_INTERVAL_S = 3600.0  # sweep stale cooldown entries at most once per hour
-_ssl_context: ssl.SSLContext | None = None
 _cc_cache: dict[str, object] = {"device_name": None, "cc": None, "browser": None, "ts": 0.0}
 _CC_TTL_S = 300.0
 
@@ -257,13 +257,6 @@ def _get_rules() -> list[dict]:
     _rules_cache = stats_db.get_cast_rules()
     _rules_cache_ts = now
     return _rules_cache
-
-
-def _get_ssl_context() -> ssl.SSLContext:
-    global _ssl_context
-    if _ssl_context is None:
-        _ssl_context = ssl.create_default_context()
-    return _ssl_context
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +435,7 @@ def _fetch_photo(icao: str) -> bytes | None:
     try:
         api_url = f"https://api.planespotters.net/pub/photos/hex/{icao}"
         req = urllib.request.Request(api_url, headers={"User-Agent": "adsb-dashboard/1.0"})
-        with urllib.request.urlopen(req, timeout=8, context=_get_ssl_context()) as resp:
+        with enrichment.OPENER.open(req, timeout=8) as resp:
             data = json.loads(resp.read())
         photos = data.get("photos", [])
         if not photos:
@@ -457,11 +450,8 @@ def _fetch_photo(icao: str) -> bytes | None:
                 _photo_cache[icao] = (None, now + _PHOTO_MISS_TTL_S)
                 _sweep_photo_cache_locked(now)
             return None
-        with urllib.request.urlopen(
-            urllib.request.Request(src, headers={"User-Agent": "adsb-dashboard/1.0"}),
-            timeout=10,
-            context=_get_ssl_context(),
-        ) as img_resp:
+        image = urllib.request.Request(src, headers={"User-Agent": "adsb-dashboard/1.0"})
+        with enrichment.OPENER.open(image, timeout=10) as img_resp:
             photo = img_resp.read()
         with _photo_cache_lock:
             _photo_cache[icao] = (photo, now + _PHOTO_TTL_S)

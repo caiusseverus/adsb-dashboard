@@ -116,7 +116,7 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG if config.DEBUG_LOG else logging.INFO)
 logging.getLogger("radar_core.build").setLevel(logging.INFO)  # why a start takes a minute
-logging.getLogger("memory_cleanup").setLevel(logging.INFO)    # once an hour, everything waits
+logging.getLogger("memory_cleanup").setLevel(logging.INFO)    # once a night, everything waits
 if not config.DEBUG_LOG:
     logging.getLogger("beast_client").setLevel(logging.INFO)  # a stream that was gone is back
     # The web server's own lines for each request and each page that connects.
@@ -2382,7 +2382,7 @@ async def lifespan(app: FastAPI):
         _bg(readsb_stats.readsb_stats_poller())
     _bg(updates.daily_check())
     _bg(_housekeeping_loop())
-    _bg(memory_cleanup.hourly())
+    _bg(memory_cleanup.nightly())
     _bg(memory_cleanup.give_back())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())

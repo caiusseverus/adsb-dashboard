@@ -297,29 +297,25 @@ _HEXDB_LRU_MAX = 5000
 # Helpers
 # ---------------------------------------------------------------------------
 
-# Single SSL context shared across all outbound HTTPS requests.
-# urllib.request.urlopen() creates a fresh SSLContext (and calls load_default_certs)
-# on every invocation when no context is supplied — measurably expensive under
-# concurrent enrichment.  Creating it once here amortises that cost for the
-# lifetime of the process.
-_SSL_CTX = ssl.create_default_context()
+# One opener for all requests. urlopen() without a context reads the certificates anew for every request, and with
+# one it makes an opener each time, which refers to itself: only Python's full memory clean-up removes it.
+OPENER = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()))
 
 
 def _fetch(url: str, timeout: int = 15, _attempts: int = 3) -> bytes:
     """Fetch URL with retries and exponential backoff (1 s, 2 s).
     Default timeout reduced to 15 s — 30 s stalled startup enrichment too long on slow links."""
     req = urllib.request.Request(url, headers={"User-Agent": "adsb-dashboard"})
-    last_exc: Exception = RuntimeError("no attempts made")
     for attempt in range(_attempts):
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX) as resp:
+            with OPENER.open(req, timeout=timeout) as resp:
                 return resp.read()
         except Exception as exc:
-            last_exc = exc
-            if attempt < _attempts - 1:
-                time.sleep(2 ** attempt)  # 1 s, then 2 s
             log.debug("_fetch attempt %d/%d failed for %s: %s", attempt + 1, _attempts, url, exc)
-    raise last_exc
+            if attempt == _attempts - 1:
+                raise  # here: kept for later, the error and this call would refer to each other
+        time.sleep(2 ** attempt)  # 1 s, then 2 s
+    raise ValueError("no attempts made")
 
 
 def _require_json_like_payload(raw: bytes, source: str) -> None:

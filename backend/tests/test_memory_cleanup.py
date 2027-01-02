@@ -25,23 +25,34 @@ class Collector:
 
 
 @pytest.mark.parametrize("settable", [True, False])
-def test_the_full_clean_up_is_held_off_and_made_hourly_where_python_allows_it(monkeypatch, settable):
-    collector, waits = Collector(settable), []
+def test_the_full_clean_up_is_held_off_where_python_allows_it(monkeypatch, settable):
+    collector = Collector(settable)
+    monkeypatch.setattr(memory_cleanup, "gc", collector)
+    memory_cleanup.hold_off()
+    assert collector.threshold == (2000, 10, memory_cleanup.NEVER if settable else 0)
+    if not settable:
+        asyncio.run(memory_cleanup.nightly())    # ends at once
+        assert collector.full == 0
+
+
+@pytest.mark.parametrize("longitude, hour", [(None, 3), (0.0, 3), (-120.0, 11), (150.0, 17)])
+def test_it_is_made_once_a_night_at_three_by_the_sun(monkeypatch, longitude, hour):
+    collector, clock, made = Collector(True), [1_800_000_000 // 86400 * 86400 + 20 * 3600], []
 
     async def sleep(seconds):
-        waits.append(seconds)
-        if len(waits) == 3:
+        if collector.full > len(made):
+            made.append(clock[0])
+        clock[0] += seconds
+        if len(made) == 3:
             raise asyncio.CancelledError
     monkeypatch.setattr(memory_cleanup, "gc", collector)
     monkeypatch.setattr(memory_cleanup.asyncio, "sleep", sleep)
+    monkeypatch.setattr(memory_cleanup.time, "time", lambda: clock[0])
+    monkeypatch.setattr(memory_cleanup.config, "RECEIVER_LON", longitude)
     memory_cleanup.hold_off()
-    assert collector.threshold == (2000, 10, memory_cleanup.NEVER if settable else 0)
-    if settable:
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(memory_cleanup.hourly())
-    else:
-        asyncio.run(memory_cleanup.hourly())
-    assert (waits, collector.full) == (([3600] * 3, 2) if settable else ([], 0))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(memory_cleanup.nightly())
+    assert [t % 86400 / 3600 for t in made] == [hour] * 3 and made[2] - made[0] == 2 * 86400
 
 
 def test_the_log_shows_each_one():
